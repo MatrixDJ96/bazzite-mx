@@ -27,8 +27,8 @@ rebuilt on every new Bazzite `stable` image.
 
 > [!WARNING]
 > Turn Secure Boot off: the NTFSPLUS and MSI modules are unsigned. With Windows drives in
-> `/etc/fstab` or a Windows dual boot, read
-> [NTFSPLUS](docs/divergences.md#ntfsplus-on-every-flavour) first.
+> `/etc/fstab`, [fix their rows](docs/migration.md#fix-the-ntfs-rows-of-fstab) first; with a
+> Windows dual boot, read [NTFSPLUS](docs/divergences.md#ntfsplus-on-every-flavour).
 
 From Bazzite KDE (not GNOME), pick the `<image>` for your GPU: `bazzite-mx` (AMD, Intel),
 `bazzite-mx-nvidia-open` (GTX 16, RTX) or `bazzite-mx-nvidia` (GTX 750 to GTX 10).
@@ -78,8 +78,8 @@ cosign verify --key cosign.pub ghcr.io/matrixdj96/<image>:stable
 ./.github/scripts/preflight-build.sh <flavour>
 ```
 
-`<flavour>` is `bazzite` (the default), `bazzite-nvidia-open` or `bazzite-nvidia`; it needs
-podman, skopeo and jq.
+`<flavour>` is the base: `bazzite` (the default), `bazzite-nvidia-open` or `bazzite-nvidia`; it
+needs podman, skopeo and jq.
 
 ## Special Thanks
 

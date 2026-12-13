@@ -1,714 +1,678 @@
 # Gotchas
 
-Surprises found on this project that a reader would otherwise rediscover the hard way. Each one
-says what happens, how and when it was measured, and what the repository does about it. The
-rules themselves live in [`conventions.md`](conventions.md).
+Look up a failure that looks familiar. Each heading is the symptom; under it come the cause and
+what to do. "Measured" dates mark facts worth re-checking on a newer base or tool.
 
-Contents, in the order of the entries: torn writeback on 6.17-azure · just duplicate recipe ·
-ujust.sh readonly names · kvmfr qemu.conf edit · kvmfr under sudo · grep -v on an empty set ·
-command | grep -q · modinfo /lib/modules path · modprobe -n -v on a loaded module · podman build
-labels · stub-resolv.conf left in the image · remove-unwanted-software v9 · Fedora 45 out of disk ·
-skopeo and containers-storage · workflow off the default branch · cosign
-verify and referrers · inactive package request · 1Password BrowserSupport gid · local RPM blocks
-the rebase · private install marker · mise dotnet SDK · rollback onto a pruned tag ·
-ghcr-cleanup-action patterns · kbuild fragment compiles nothing · ntfs3 claims fs-ntfs on 6.18 ·
-mount -t ntfs helper · module panics at first use · NTFS drivers' modes and case · udisks defaults
-outside allow · pre-flight without the changed script · OGC kernel changelog · NTFSPLUS EINVAL ·
-skel and existing accounts · KXmlGui write-back · findmnt --verify on nofail · fstab row with
-leading whitespace · automount over autofs · root's flatpak list · SBOM media type · image-info.json
-vs OCI label day · FAIL branch before its verdict · sunshine --version home · Docker FORWARD policy
-and libvirt · # inside an fstab field · 2> /dev/null on a failed redirection · recipe description
-line · cosign 3.1.3 bundle flag · vendor build-log warnings · no BTF from kernel-devel · arithmetic
-error escapes set -e · scriptlet rewrote a .pyc · anonymous GHCR 403 · sysusers m line on a base
-group · groupmod and a /usr/lib/passwd user · foreground booster before KWin · DHCP option 121
-without a default route · /etc stamped at a RUN's commit · a repository's own skip_if_unavailable ·
-git.kernel.org from a runner.
+## Contents
 
-## Torn writeback on a 6.17-azure runner kernel
+- Build
+  - A cached build exits 0 without running the changed scripts
+  - The image carries the base's labels
+  - `stub-resolv.conf` is left under `/run`
+  - `/etc` is off the epoch after the build RUN
+  - `rpm -V` flags a packaged `.pyc`
+  - An unreachable repository is skipped despite `skip_if_unavailable=False`
+  - `id qemu` lacks `kvm`
+  - Warnings in the build log that need no fix
+  - The `.dev` version and `base-version` name different days
+  - `sunshine --version` aborts in the build
+  - A recipe appended to the justfile never overrides the base's
+  - `ujust` shows only the last line of a recipe description
+  - `b: readonly variable` after sourcing `ujust.sh`
+- Shell scripts
+  - A script dies silently after `grep -v`
+  - `command | grep -q` fails on a match
+  - A test stops before its `FAIL:` line
+  - An arithmetic error does not stop the script
+  - `2> /dev/null` does not silence a failed redirection
+- Kernel modules and NTFS
+  - A module build exits 0 and produces no `.ko`
+  - Modules are built without BTF
+  - The pahole fetch from `git.kernel.org` times out
+  - `modinfo` prints `/lib/modules/...`
+  - `modprobe -n -v` prints nothing for a loaded module
+  - `fs-ntfs` resolves to `ntfs3` too
+  - `mount -t ntfs` lands on ntfs-3g
+  - A module passes every build check and panics at boot
+  - Files on an NTFS volume are 0777
+  - udisks refuses every NTFS mount
+  - NTFSPLUS answers `Invalid argument` on a file create
+  - The OGC kernel has no RPM changelog
+- CI and registry
+  - Built files ship with a NUL tail
+  - The build runs out of disk
+  - `skopeo` cannot read `containers-storage:`
+  - A workflow on a branch answers 404
+  - `cosign verify --key` fails on Bazzite's image
+  - cosign warns that `--new-bundle-format` is deprecated
+  - `ghcr-cleanup-action` ignores a package pattern
+  - An anonymous GHCR probe answers 403
+  - The SBOM does not open as SPDX
+- Host
+  - `bootc` stays incompatible after removing a layered package
+  - The rebase fails on a local RPM
+  - A rollback on a dated tag never updates
+  - `ublue-system-setup.service` fails on `groupmod`
+  - `findmnt --verify` fails on an unplugged `nofail` disk
+  - A fstab row starts with whitespace
+  - A `#` inside an fstab field
+  - `findmnt` lists `autofs` and the volume's type
+  - `verify-host` misses the user's Flatpaks
+  - The 1Password browser extension never connects
+  - The Toolbox helper reads a Toolbox it did not install
+  - mise puts the dotnet SDK outside its installs directory
+  - A skel file is missing from an existing home
+  - The Konsole shortcut file in the home differs from skel
+  - The kvmfr helper leaves `qemu.conf` unchanged
+  - The kvmfr helper writes under `/root`
+  - libvirt NAT guests reach nothing beyond the host
+  - The foreground booster aborts once at login
+  - No default route after a DHCP lease
 
-A build that modifies a base-image file in place ships that file with a NUL tail. The cases are
-`>>`, `cat tmp > file` and an sqlite write, all of which copy the file up into the overlay's
-upper layer. Every read made during the build, served from the page cache, sees the right
-bytes.
+## Build
 
-Measured 2026-09-02 on the `ubuntu-24.04` runner image 20260823.283.1 (kernel
-6.17.0-1022-azure) with probe images read cold after `drop_caches` and from the chunked
-artefact: the in-place copies were torn, the temp-and-rename copies of the same files intact.
-On the `ubuntu-26.04` image 20260824.116.1 (kernel 7.0.0-1012-azure) the same probes were clean
-in 4 of 4 arms.
+### A cached build exits 0 without running the changed scripts
 
-CI builds on `ubuntu-26.04` for this reason, and the image carries neither a cold NUL sweep nor
-a fresh-inode helper. A runner whose kernel is a 6.17-azure brings the defect back.
+A `podman build` after a change under `build_files/` or `system_files/` prints `Using cache`
+and finishes in about three minutes with an image built from the old scripts (measured
+2026-09-04).
 
-## `just`: the earlier import wins on a duplicate recipe name
+- Cause: buildah keys a `RUN` layer on its command string and parent layer. The content behind
+  a `--mount=type=bind,from=ctx` is not hashed.
+- Do: run the pre-flight with `--no-cache`. `preflight-build.sh` refuses a log without
+  `build.sh: N scripts ran` and `tests: N passed`. The image id proves nothing: the `LABEL`
+  layer gets a fresh `created` stamp, so the id changes on a fully cached run too (measured
+  2026-09-05).
+- CI is not affected: a fresh runner has no layer cache.
 
-With `set allow-duplicate-recipes` and the same recipe name in two imported files, just keeps
-the recipe of the file imported first (just manual, "Imports"; measured 2026-09-02 with two
-files on just 1.57.0). An import appended after the base's files can never override a base
-recipe, so `70-justfile.sh` replaces the base file or cuts the recipe out of it, and
-`tests/70-justfile.sh` fails the build on any name defined twice.
+### The image carries the base's labels
 
-## `ujust.sh` declares its colour and formatting names readonly
+Without `--label`, a `podman build` image keeps every label of its `FROM`: a pre-flight image
+called itself `Bazzite`, vendor `Universal Blue` (measured 2026-09-02).
 
-`source /usr/lib/ujust/ujust.sh` brings `libcolors.sh` and `libformatting.sh`, which declare
-`red`, `green`, `bold`, `normal` and the short forms `b` and `n` with `declare -r`
-(ublue-os-just 0.57-3.fc44, measured 2026-09-06 on the hub). A script that assigns one of them
-after the source prints `b: readonly variable` at every run and keeps the library's value;
-under `set -e` it stops there. `tests/22-virtualization.sh` refuses any assignment to a name
-the libraries declare readonly, the list read from the image and an empty list a failure.
+- Do: `image-labels.sh` restates every label on every build and is passed to chunkah too.
+- The base's `quay.expires-after`, `rpmostree.inputhash` and buildah's `io.buildah.version`
+  pass through, as on `ghcr.io/ublue-os/bazzite:stable` (measured 2026-11-05).
 
-## The kvmfr helper's `qemu.conf` edit matches nothing on this base
+### `stub-resolv.conf` is left under `/run`
 
-`bazzite-dx-kvmfr-setup` uncomments libvirt's default `cgroup_device_acl` with `/dev/kvmfr0`
-appended by matching the whole commented block, `/dev/kvm` on its own line included. The
-`/etc/libvirt/qemu.conf` of this image (libvirt of Fedora 44, measured 2026-09-06 in the
-`44.20260906` release) lists `"/dev/ptmx", "/dev/userfaultfd"` with no `/dev/kvm`, so the
-substitution changes nothing and prints nothing: the step ran, the file stayed as it was. A
-libvirt whose commented block matches upstream's again would need the edit back, with the block
-re-read at that point.
+One networked RUN on the base leaves 3 entries under `/run` (measured 2026-09-02).
 
-## The kvmfr helper runs under sudo, so `$HOME` and `$USER` are root's
+- Cause: buildah binds the host's resolver at `/run/systemd/resolve/stub-resolv.conf`, the
+  target of the base's `/etc/resolv.conf` link, and the directories stay in the layer.
+- Do: every `RUN` of the image stage mounts a tmpfs on `/run`; the build and test `RUN`s mount
+  one on `/tmp` too. `bootc container lint` cannot see leftovers from inside a container, where
+  podman fills `/run`, so `check-image.sh` reads both directories on the mounted image.
 
-`ujust setup-virtualization` calls `sudo /usr/libexec/bazzite-dx-kvmfr-setup`, the line
-upstream's recipe has (`bazzite-dx`, `84-bazzite-virt.just`), while the helper still calls sudo
-on each root step, as upstream's does. The image's `/etc/sudoers` carries
-`Defaults always_set_home` and keeps `HOME` out of `env_keep` (measured 2026-09-08 in the
-`44.20260908.dev` pre-flight image), so inside the helper `HOME=/root` and `USER=root`: the
-SELinux policy lands under `/root/.config/selinux_te/`, a path the helper prints to the user
-who cannot read it, and the final `chown "$USER:qemu" /dev/kvmfr0` gives the device to root.
-Kept as upstream wrote it (the port is by design faithful); a fix is a behaviour change.
+### `/etc` is off the epoch after the build RUN
 
-## `grep -v` on an empty set kills a `pipefail` script silently
+A RUN that installs a package and then sets `/usr`, `/etc` and `/opt` to the epoch sees `/etc`
+at the epoch inside the RUN, yet the committed layer has `/etc` (and `/`) at commit time. A RUN
+that only resets keeps the epoch (measured 2026-11-05, podman 6.1.3, buildah 1.45.1).
 
-`... | grep -v '^$' | ...` exits 1 when no line survives the filter, and under
-`set -euo pipefail` the script dies without a message (measured 2026-09-02 in `00-prep.sh`).
-`sed '/^$/d'` exits 0 on an empty set and is what `recipe_set` uses in `lib/just.sh`.
+- Also: every rpm query in a later RUN rewrites `rpmdb.sqlite-shm`.
+- Do: the last RUN of the `Containerfile` resets the mtimes again after `rpm -V`, as
+  `ublue-os/bazzite` does in `build_files/reset-mtimes.sh`. `check-image.sh` refuses a file off
+  the epoch.
 
-## `command | grep -q` under `pipefail` fails on a match
+### `rpm -V` flags a packaged `.pyc`
 
-`grep -q` exits at the first match and closes the pipe; a writer still producing output dies of
-SIGPIPE, the pipeline's status is 141 and `pipefail` reports a failure. Capture the output in a
-variable, then grep the variable. On 2026-09-07 a release run went red on
-`rpm -q gpg-pubkey | grep -qi` in `tests/30-ide.sh`, five lines of output, on a base the main
-run had passed minutes earlier: in the base's container the pipe failed 16 times in 1000 runs.
-Every `| grep -q` of the repo captures first and `check-form.sh` refuses the shape.
+`rpm -V --nomtime python3-setuptools` prints
+`S.5...... /usr/lib/python3.14/site-packages/_distutils_hack/__pycache__/__init__.cpython-314.pyc`
+on the built image and nothing on the base (measured 2026-09-23).
 
-## `modinfo -F filename` and `modprobe --show-depends` print `/lib/modules/...`
+- Cause: a scriptlet runs Python (the `%post` of `libvirt-daemon-driver-network` calls
+  `firewall-cmd`). The base's `.pyc` records a source mtime the source lacks, so Python
+  recompiles it over the packaged file.
+- Do: `lib/env.sh` and `tests/run.sh` export `PYTHONDONTWRITEBYTECODE=1`. The last gate of the
+  `Containerfile` requires `rpm -V --nomtime python3-setuptools` clean.
 
-The module tools print the legacy path even when the file lives under `/usr/lib/modules`
-(`/lib` being a symlink to `usr/lib`), so a literal string comparison against the staged path
-fails (measured 2026-09-02). `50-kmods.sh` compares `realpath` of the resolved module against
-`realpath` of the file it installed.
+### An unreachable repository is skipped despite `skip_if_unavailable=False`
 
-## `modprobe -n -v` is silent for a loaded module; `--show-depends` is not
+`skip_if_unavailable=False` in `[main]` (or `--setopt=skip_if_unavailable=False`) fails
+`dnf5 makecache` only on a repository whose own file does not set the option. A file saying
+`True` wins (measured 2026-11-05, dnf5 on the Fedora 45 base).
 
-The two dry runs answer different questions. Measured 2026-09-06 on the hub, kmod 34.2 on
-`7.2.1-ogc4.1.fc44`, with a `blacklist ntfs` line, then with it masked by `-C /nonexistent`:
+- `--setopt='*.skip_if_unavailable=False'` fails both, but on this base it also fails on
+  `updates-archive`, whose `repomd.xml` names a `primary.xml.zck` the server answers 404 for.
+- Do: `00-prep.sh` sets the main value, as `ublue-os/bazzite`'s `build_files/build.sh` does.
+  The repositories that say `True` (`updates-archive`, `fedora-cisco-openh264`, the base's
+  COPRs and negativo17, our `mise` and `sunshine`) are still skipped; an install from one still
+  fails.
 
-| `ntfs` module | blacklisted, `-n -v` / `--show-depends` | free, `-n -v` / `--show-depends` |
+### `id qemu` lacks `kvm`
+
+A sysusers `m qemu kvm` (from `qemu-common`, `libvirt-qemu`) or `m clevis tss` reaches only
+`/etc/gshadow` when the group lives in the base's `/usr/lib/group`: `id qemu` printed
+`groups=107(qemu)` (measured 2026-10-03).
+
+- Do: `carry_gshadow_members` in `95-clean-stage.sh` carries the members into `/usr/lib/group`.
+  `tests/95-clean-stage.sh` requires every `m` line to resolve.
+
+### Warnings in the build log that need no fix
+
+Measured 2026-09-23 on a pre-flight; the same in the three flavours.
+
+- `skipped OpenPGP checks for 1 package from repository: @commandline` (GitKraken RPM):
+  unsigned by its vendor; `31-git-tools.sh` checks the payload digests.
+- `semanage_rename: ... Invalid cross-device link` (`%post` of `swtpm-selinux`): falls back to
+  a copy; the three modules are in `semodule -l`.
+- `modprobe: FATAL: Module uhid not found` (`%post` of Sunshine): loads for the runner's
+  kernel; the image's `60-sunshine.conf` loads it at boot.
+- `rpm-ostree environment detected, skipping post install steps` (`%post` of Sunshine): skips
+  only the udev reload.
+- `Failed to preset unit: Unit ublue-user-setup.service does not exist` (`%post` of
+  `ublue-setup-services`): a user unit; `30-ide.sh` enables it with `systemctl --global`.
+- `Failed to connect to audit log, ignoring` (sysusers scriptlets): the base alone prints it
+  under `systemd-sysusers --dry-run`.
+- `plugdev.conf:1: Conflict with earlier configuration` (sysusers, `openrazer.conf:3`): the
+  same, in the base alone.
+- `Conflict ... 'libvirt'` naming `bazzite-mx-groups.conf:5` (libvirt's `g libvirt -`): meets
+  the gid the image fixes first ([`divergences.md`](divergences.md) § Fixed group ids).
+
+### The `.dev` version and `base-version` name different days
+
+A base can carry `org.opencontainers.image.version=44.20260908` and an `image-info.json` with
+`version` `44.20260907` (measured 2026-09-12).
+
+- `resolve-base.sh` reads the label, so the `.dev` version follows it. `10-image-info.sh` reads
+  the file, so `base-version` and `version-pretty` follow the file:
+  `44.20260908.dev (Bazzite 44.20260907)`.
+- Do nothing: both numbers are the base's own, and neither is rewritten.
+
+### `sunshine --version` aborts in the build
+
+Sunshine 2026.906.222525 creates `$HOME/.config/sunshine` before printing anything and aborts
+with SIGABRT when it cannot. In the build, `HOME=/root` links to `/var/roothome`, which the
+image does not carry (measured 2026-09-07).
+
+- Do: `tests/41-sunshine.sh` lends the binary a temporary home. A booted host has one.
+
+### A recipe appended to the justfile never overrides the base's
+
+With `set allow-duplicate-recipes`, just keeps the recipe of the file imported first (just
+manual, "Imports"; measured 2026-09-02, just 1.57.0).
+
+- Do: ship a same-named file under `system_files/usr/share/ublue-os/just/`, or list the recipe
+  in `OVERRIDES` of `70-justfile.sh`, which cuts it from the base file. `tests/70-justfile.sh`
+  fails on any name defined twice.
+
+### `ujust` shows only the last line of a recipe description
+
+`just --list` takes the description from the last comment line above a recipe; a two-line
+comment loses its first line (measured 2026-09-12, just 1.57.0).
+
+- Do: keep each description on one line, even past 100 columns, as in
+  `82-bazzite-sunshine.just` and `95-bazzite-mx.just`. `check-form.sh` does not measure `.just`
+  files.
+
+### `b: readonly variable` after sourcing `ujust.sh`
+
+`/usr/lib/ujust/ujust.sh` brings `libcolors.sh` and `libformatting.sh`, which `declare -r`
+`red`, `green`, `bold`, `normal`, `b`, `n` and more (measured 2026-09-06, ublue-os-just
+0.57-3.fc44). Assigning one prints the error and keeps the library's value; under `set -e` the
+script stops.
+
+- Do: never assign those names after the source. `tests/22-virtualization.sh` refuses it,
+  reading the list from the image.
+
+## Shell scripts
+
+### A script dies silently after `grep -v`
+
+`... | grep -v '^$' | ...` exits 1 when no line survives, and `set -euo pipefail` ends the
+script with no message (measured 2026-09-02).
+
+- Do: use `sed '/^$/d'`, which exits 0 on an empty set, as `recipe_set` in `lib/just.sh` does.
+
+### `command | grep -q` fails on a match
+
+`grep -q` exits at the first match; a writer still producing output dies of SIGPIPE, status
+141, and `pipefail` reports a failure. `rpm -q gpg-pubkey | grep -qi` failed 16 times in 1000
+runs in the base's container (measured 2026-09-07).
+
+- Do: capture the output in a variable, then grep the variable. `check-form.sh`'s rule "a pipe
+  into grep -q" refuses the pipe.
+
+### A test stops before its `FAIL:` line
+
+`lines=$(grep ... "$file" | tr '\n' ' ')` on an empty file: grep exits 1, `pipefail` fails the
+assignment, `set -e` ends the test before its `echo` (measured 2026-09-08). A bare
+`var=$(jq ...)`, `var=$(rpm -q ...)` or `var=$(a_function)` does the same when the command
+fails on exactly the state the test should catch.
+
+- Do: give every probe assigned in a test `|| true`, and have its `FAIL:` line print the
+  fallback. `check-form.sh` refuses the pipeline (rule "an assignment from a pipeline or grep
+  without || true") and `$(cmd || echo x)` (rule "a || echo fallback inside
+  $( )"). A bare `var=$(cmd)` has no rule.
+- Read the rest by hand at review:
+  - `head -n1` on a tool that prints several lines.
+  - `$(cmd)` inside an `echo`.
+  - An empty variable printed as a value.
+  - A missing fixture read as empty.
+  - A state change inside `if ...; then` with no `else`.
+
+### An arithmetic error does not stop the script
+
+Under `set -euo pipefail`, `x=$((5 - $(printf '')))` prints `syntax error: operand expected`
+and drops the rest of the top-level command: the function, or the loop, stops. The script
+carries on and can exit 0; only a dropped last command, such as `main "$@"`, exits 1 (measured
+2026-09-23, bash 5.3.9). `(( n += $(printf '') ))` is an ordinary failure that `set -e` stops
+on.
+
+- Do: capture the `$( )` first. `check-form.sh`'s rule "a $( ) inside $(( ))" refuses it.
+
+### `2> /dev/null` does not silence a failed redirection
+
+`text > "$file" 2> /dev/null` still prints `Permission denied` when `$file` is not writable:
+redirections apply left to right, and the failing `>` ends the command before the `2>` applies
+(measured 2026-09-12).
+
+- Do: write `2> /dev/null > "$file"`, as `write_modules_load_file` in `bazzite-mx-msi-setup`
+  does.
+
+## Kernel modules and NTFS
+
+### A module build exits 0 and produces no `.ko`
+
+`make -C /usr/src/kernels/<kver> M=<clone> modules` on `namjaejeon/linux-ntfs` prints
+`MODPOST Module.symvers`, exits 0 and builds nothing (measured 2026-09-04).
+
+- Cause: the fragment is `obj-$(CONFIG_NTFS_FS) += ntfs.o`. With the symbol unset it becomes
+  `obj- += ntfs.o`, which kbuild never reads. The module's own `Makefile` exports the symbol; a
+  direct `-C <kernel> M=` call bypasses that.
+- Do: `source.env` sets `KO_BUILD_ARGS` (`CONFIG_NTFS_FS=m`). `build-kmods.sh` refuses a build
+  with no file, and `55-ntfsplus.sh` asserts the `fs-ntfs` alias. `msi-ec` and `acpi_ec` use an
+  unconditional `obj-m +=`.
+
+### Modules are built without BTF
+
+Every module printed `Skipping BTF generation ... due to unavailability of vmlinux`, and on the
+OGC kernel `pahole version differs from the one used to build the kernel` (measured
+2026-09-23).
+
+- Cause: the base's `kernel-devel` ships no `vmlinux` and no pahole, and Fedora's dwarves
+  differs from `CONFIG_PAHOLE_VERSION`.
+- Do: `build-kmods.sh` recovers `vmlinux` with `scripts/extract-vmlinux` and builds pahole from
+  the tag `CONFIG_PAHOLE_VERSION` names. `strip --strip-debug` keeps `.BTF` and `.BTF.base`.
+
+### The pahole fetch from `git.kernel.org` times out
+
+Runners got an HTTP 502 and repeated `Failed to connect to git.kernel.org:443` after all five
+tries of `fetch_retry`, on some flavours of a run and not others (measured 2026-11-17).
+
+- Do: `build-kmods.sh` fetches from `github.com/acmel/dwarves`, the maintainer's mirror. Its
+  tags are the same tag objects as on `git.kernel.org`; only `v1.23` and `v1.25` are missing.
+
+### `modinfo` prints `/lib/modules/...`
+
+`modinfo -F filename` and `modprobe --show-depends` print the legacy path when the file lives
+under `/usr/lib/modules`, so a string comparison with the staged path fails (measured
+2026-09-02).
+
+- Do: compare `realpath` of both, as `50-kmods.sh` does.
+
+### `modprobe -n -v` prints nothing for a loaded module
+
+Measured 2026-09-06, kmod 34.2, with a `blacklist ntfs` line and then without it:
+
+| `ntfs` module | blacklisted: `-n -v` / `--show-depends` | free: `-n -v` / `--show-depends` |
 | ------------- | --------------------------------------- | -------------------------------- |
 | not loaded    | nothing / nothing                       | `insmod` / `insmod`              |
 | loaded        | nothing / nothing                       | nothing / `insmod`               |
 
-`-n -v` says whether modprobe would do anything now, so a loaded module reads like a
-blacklisted one; `--show-depends` says whether the alias resolves, and honours a blacklist
-too. `55-ntfsplus.sh`, its test and `check-image.sh` read `--show-depends`.
-
-## `podman build` keeps the base's labels
-
-Without `--label`, the new image carries every label of its `FROM`: a pre-flight image called
-itself `Bazzite`, vendor `Universal Blue`, revision the base's commit (measured 2026-09-02).
-`image-labels.sh` restates every label it sets on every build, and the same file is passed again
-to chunkah beside the built image's config. The base's `quay.expires-after` and
-`rpmostree.inputhash` pass through and buildah stamps its own `io.buildah.version`, as
-`ghcr.io/ublue-os/bazzite:stable` carries them too (measured 2026-11-05).
-
-## A networked RUN leaves `/run/systemd/resolve/stub-resolv.conf` in the image
-
-buildah gives a RUN the host's resolver by binding a file at
-`/run/systemd/resolve/stub-resolv.conf`, the target of the base's `/etc/resolv.conf` symlink.
-The directories and the placeholder file then stay in the layer: 3 entries under `/run` after
-one networked RUN on the base, none when the RUN mounts a tmpfs on `/run` (measured
-2026-09-02). Every `RUN` of the image stage therefore mounts a tmpfs on `/run`; the build and
-the tests mount one on `/tmp` too. `bootc container lint` cannot see them from inside a
-container, where podman fills `/run` itself, so `check-image.sh` reads both directories on the
-mounted image instead.
-
-## `ublue-os/remove-unwanted-software` v9 fails on `ubuntu-26.04`
-
-Its apt step runs `apt-get remove -y powershell --fix-missing` and the 26.04 runner image has
-no such package: `E: Unable to locate package powershell`, exit 100, the job dead before the
-build (measured 2026-09-02). The `df` the action prints first showed 92 GB free of 145 GB on
-that runner, enough then; the action is not used.
-
-## The Fedora 45 build can run out of disk on `ubuntu-26.04`
-
-The `bazzite-nvidia-open` build died with `no space left on device` while committing the `build.sh`
-layer and passed on the rerun (measured 2026-11-04), so the build job opens with
-`jlumbroso/free-disk-space` v2.0.0 on the options of `ublue-os/bazzite`'s `build.yml` (`android`,
-`large-packages` and `docker-images` off). Ours saved 9.2 GiB in 11 to 13 s with no warning
-annotation, left 81 to 82 GiB free before the chunked pull, and a 1 s `df` sampler saw 47 to 52 GiB
-free at the lowest point of the job (main profile, measured 2026-11-05).
-
-## `skopeo` cannot read `containers-storage:` in a runner job
-
-`skopeo inspect containers-storage:<image>` in a rootless job on `ubuntu-26.04` dies with
-`Error during unshare(...): Operation not permitted` (measured 2026-09-02): skopeo needs a user
-namespace of its own to open podman's rootless storage and the runner denies it to that binary,
-while podman itself works. What a step needs from a local image is read with
-`podman image inspect`; skopeo is used on `docker://` references only.
-
-## A workflow that is not on the default branch has no runs endpoint
-
-`gh run list --workflow release.yml` and the API path
-`GET /repos/{owner}/{repo}/actions/workflows/release.yml/runs` answer
-`HTTP 404: workflow release.yml not found on the default branch` while the file exists only on
-a branch (measured 2026-09-02). `gh workflow run release.yml --ref <branch>` resolves the file
-the same way. Runs of such a workflow are read from the repository-wide endpoint filtered on
-`.path` (`watch-upstream.sh`), and a workflow is dispatched on a branch only once its file is
-on the default branch too.
-
-## `cosign verify --key` reads a certificate-signed referrer before the `.sig`
-
-`ghcr.io/ublue-os/bazzite:stable` carries its legacy `.sig` tag, an SPDX SBOM and a SLSA
-provenance bundle, the last two attached as OCI referrers. cosign v3.1.3
-`verify --key cosign.pub` on it fails with "no matching attestations: expected key signature,
-not certificate" and never reaches the `.sig`: the provenance bundle is signed with a
-certificate and a key was requested. An image of ours, checked with a throwaway key, fails
-instead with "no matching signatures: error verifying bundle: comparing public key PEMs".
-Measured 2026-09-03 locally with the same cosign as the gate. `cosign_rejected` in
-`gate-release.sh` classifies both shapes as rejections of the signing material and leaves the
-transport errors inconclusive.
-
-## An inactive package request stays in the origin and keeps bootc incompatible
-
-A layered package the new image already ships is reported by the rebase as an inactive request
-("1password (already provided by 1password-8.12.34-1.x86_64)"): `rpm-ostree status` lists it
-under neither `LayeredPackages` nor `packages`, and only `requested-packages` in the JSON and
-the origin's `[packages] requested=` still carry it. bootc reads the origin group and keeps
-`incompatible: true` (measured 2026-09-03 on the first boot after such a rebase, where a reader
-that looked at `packages` alone reported nothing to remove). `layered_requests` in `host.sh`
-reads every `requested-*` list, `verify-host` and `migrate` both go through it, and their
-known-bad fixtures carry the inactive request.
-
-## The 1Password app rejects a BrowserSupport whose group id is below 1000
-
-With `onepassword` created as a system group (gid 951) the Firefox extension never connects:
-`1Password-BrowserSupport` verifies the browser, connects to the app and gets
-`ConnectionReset`, while the app's journal says
-
-```
-[1P:foundation/op-sys-info/src/process_information/linux.rs:409] invalid group attempted to connect, rejecting remote
-Failed to accept new connection.: PipeAuth
-```
-
-The setgid bit was in force (the peer's `Gid` line read `1000 951 951 951`), the binary was
-`root:onepassword` and `/usr/lib/group` resolved the name through altfiles. Measured 2026-09-03
-with 1Password 8.12.34 and Firefox 154 from Fedora. The rule is documented by NixOS
-(`nixos/modules/misc/ids.nix`, "1Password requires that its GID be larger than 1000",
-31001/31002) and by the Gentoo overlays that carry `acct-group/onepassword` (gentoo-zh at 26753
-after a first `-1` broke the browser integration, nekochigura refusing a gid under 1000; read
-2026-09-06); `40-desktop-apps.sh` creates the two groups with the fixed gids 31001 and 31002.
-
-## A local RPM the new image ships blocks the rebase; a repository package does not
-
-A host carrying 1Password 8.12.28 as a local package (`rpm-ostree install ./1password.rpm`)
-cannot upgrade onto an image that ships 8.12.34: the depsolve fails with "cannot install both
-1password-8.12.28-1.x86_64 from @commandline and 1password-8.12.34-1.x86_64 from @System:
-conflicting requests" (measured 2026-09-04 on two hosts). The same package layered from the
-vendor repository rebases through and leaves an inactive request. A repository request is
-re-resolved against the new base, where a local one is the file itself.
-`rpm-ostree upgrade --uninstall=<nevra>` drops the request in the same transaction
-([`migration.md`](migration.md)).
-
-## A private marker does not identify an installation the recipe did not make
-
-The tarball carries the build in `bin/build.txt` (3.7.2.87231, equal to the feed's `build`
-field, measured 2026-09-05), so the helper reads that, whoever unpacked the tree, and refuses a
-tarball without it.
-
-## mise installs the dotnet SDK in one shared root, not under its own installs directory
-
-`mise install dotnet@10` runs Microsoft's `dotnet-install` script into one root for every SDK
-version and leaves `~/.local/share/mise/installs/dotnet/<version>` as a symlink to it: the
-`dotnet.dotnet_root` setting, else `$DOTNET_ROOT`, else `~/.local/share/mise/dotnet-root`
-(`dotnet_root()` in mise's `src/plugins/core/dotnet.rs`, the same from v2026.6.0 to
-v2026.10.0). Measured 2026-10-03 on a fresh account with the image's mise: without the variable
-the SDK landed in `dotnet-root`, with `DOTNET_ROOT` set in that directory. A hand-installed SDK
-in `~/.dotnet` with the variable exported gets the new SDK and runtime next to it and its
-`dotnet` muxer rewritten (measured 2026-09-05 with SDK 10.0.300). `ujust setup-dev help` says
-so; the other runtimes stay under `installs/`.
-
-## A rollback deployment whose origin tag was pruned from GHCR boots but never updates
-
-`ujust migrate <tag>` and a `bootc switch` onto a dated tag write that tag into the
-deployment's origin. Once `clean.yml` or a cleanup by id has removed the tag from the package,
-the deployment still boots, its commit being local, and `bootc upgrade` on it finds nothing to
-pull: the host reports the rollback as healthy and stale at the same time. Measured 2026-09-04
-on a laptop whose rollback carried `44.20260904.2` after that tag was deleted; the deployment
-went away with the next upgrade of the booted one, which is the only thing a dated origin
-needs. `verify-host` reads the booted deployment only: a rollback on a dated tag shows in
-`rpm-ostree status` and nowhere else.
-
-## `ghcr-cleanup-action` matches `packages` by pattern only with `expand-packages`
-
-`use-regex: true` reaches `delete-tags` and `exclude-tags`; `packages` stays a comma-separated
-list of literal names unless `expand-packages: true`, which a wildcard character in the value
-switches on by itself, and which lists the owner's packages through the Packages API and
-requires a classic PAT (`src/main.ts` and `src/config.ts` at v1.2.2, read 2026-09-02 and again
-2026-09-06; `GITHUB_TOKEN` is refused there). With `expand-packages` and `use-regex`, the whole
-`packages` string is one regular expression, not a list of them. `clean.yml` names the three
-packages one by one.
-
-## A kbuild fragment gated on a kernel config symbol compiles nothing and exits 0
-
-`make -C /usr/src/kernels/<kver> M=<clone> modules` on `namjaejeon/linux-ntfs` prints
-`MODPOST Module.symvers`, exits 0 and produces no `.ko`. Its fragment is
-`obj-$(CONFIG_NTFS_FS) += ntfs.o`, which expands to `obj- += ntfs.o` against a kernel that
-leaves the symbol unset, a variable kbuild never reads. The module's own top-level `Makefile`
-hides this with `export CONFIG_NTFS_FS := m`, which a direct `-C <kernel> M=` call bypasses.
-Measured 2026-09-04 on 7.2.1-ogc4.1 and 6.18.48-ogc1.1: nothing without the symbol, `ntfs.ko`
-with `CONFIG_NTFS_FS=m` on the make line. `source.env` carries the symbol as `KO_BUILD_ARGS`,
-`build-kmods.sh` refuses a build that produced no file, and `55-ntfsplus.sh` asserts the
-`fs-ntfs` alias. `msi-ec` and `acpi_ec` are immune, their fragments being unconditional
-`obj-m +=`.
-
-## The 6.18 `ntfs3` claims `fs-ntfs` once the kernel sets `CONFIG_NTFS_FS`
-
-On 6.18, `CONFIG_NTFS_FS` makes `ntfs3` register a read-only `ntfs` type of its own and carry
-the `fs-ntfs` alias (`register_as_ntfs_legacy` in `fs/ntfs3/super.c`). Measured 2026-10-22 on
-the two `bazzite-nvidia` bases: `6.18.52-ogc1.1` leaves the symbol unset and its `ntfs3` carries
-`fs-ntfs3` alone; `6.18.56-ogc1.1` sets `CONFIG_NTFS_FS=m` and its `ntfs3` carries both. Both
-`ntfs` and `ntfs3` then carry the `fs-ntfs` alias, so `modprobe fs-ntfs` did not resolve to
-`updates/ntfs.ko` alone and `55-ntfsplus.sh` failed every `bazzite-nvidia` build from
-2026-10-13. With the routing file of [`divergences.md`](divergences.md) § NTFSPLUS on every
-flavour, `modprobe -n --show-depends fs-ntfs` prints `updates/ntfs.ko` alone and
-`--show-depends ntfs3` prints `updates/ntfs.ko` before `ntfs3.ko` (kmod 34.2, the same day).
-
-## `mount -t ntfs` reaches the kernel driver only when no `mount.ntfs` helper exists
-
-With the NTFSPLUS module loaded and `ntfs` in `/proc/filesystems`, `mount -t ntfs` still lands
-on ntfs-3g and `findmnt` reports `fuseblk`: `mount(8)` hands any type with a
-`/sbin/mount.<type>` helper to that helper before the kernel sees the type. The ntfs-3g package
-links `mount.ntfs` and `mount.ntfs-fuse` to `mount.ntfs-3g` in `/usr/bin`, also reached as
-`/usr/sbin`, a link to `bin` (measured 2026-09-04). fstab rows, `.mount` units and
-`mount -t auto` go the same way, libblkid reporting the type as `ntfs`. `mount -i` skips the
-helper and has no fstab equivalent, which is why `55-ntfsplus.sh` removes the two generic
-links; `mount.ntfs-3g` stays as the explicit FUSE route.
-
-## A kernel module can pass vermagic and modinfo and panic at its first use
-
-A build on a new kernel series shipped an NTFSPLUS pin that predated an iomap fix the module
-needed under that series. The build and its vermagic guard were green, and every host with an
-NTFS row in fstab kernel-panicked seconds after `Switching root`, before
-`systemd-journal-flush`. The journal held nothing, pstore was empty, and the evidence lived on
-the console alone (three panics, 2026-08-28). A build-time guard cannot catch this class, the
-breakage being a runtime API mismatch and a real mount needing a booted target kernel. Every
-module change therefore takes the runtime proof on a booted kernel: for NTFSPLUS the fork's CI
-boots the images' kernels before it moves the tag the build follows, for a pinned module a bump
-takes a booted host.
-
-## The two NTFS kernel drivers agree on modes and case under a mask, with permissive exceptions
-
-On a volume mounted `umask=000` the mode bits come from the WSL metadata EAs `$LXMOD`, `$LXUID`
-and `$LXGID`, written by WSL and by both drivers, not from the mask: an object carrying
-`$LXMOD` reports exactly that mode. `ntfs3` lets `$LXUID`/`$LXGID` override the mount's
-`uid=`/`gid=`, where NTFSPLUS lets the mount option win. `ntfs3` also subtracts the write bits
-for the DOS read-only attribute, where NTFSPLUS reads none at inode load. Both differences are
-permissive-only, no object losing a bit, and the round trip is lossless. Both drivers mount
-case-sensitive by default and accept `nocase`. Measured 2026-07-30 on a volume shared with
-Windows, fresh mounts on both sides, a mount already up serving `$LXMOD` from the cached inode.
-Without `umask`, `fmask` or `dmask` they part: `ntfs3` masks with the umask of the mounting
-process (0022 under systemd), NTFSPLUS with none, so an object without `$LXMOD` is 0755 under
-`ntfs3` and 0777 under NTFSPLUS, writable by every account. Measured 2026-10-01 on a row
-`uid=1000,gid=1000`, the defaults read in each driver's `super.c`. An `ntfs` row without a
-mask therefore opens its volume to every account ([`divergences.md`](divergences.md) § NTFSPLUS
-on every flavour).
-
-## A udisks `_defaults` option its `_allow` set lacks fails every mount
-
-`/etc/udisks2/mount_options.conf` replaces each builtin set of udisks whole, key by key. A file
-with only `ntfs:ntfs_defaults` extended by `errors=remount-ro` made udisks refuse every
-NTFSPLUS mount with ``Mount option `errors=remount-ro' is not allowed``; with `ntfs:ntfs_allow`
-extended too, NTFSPLUS mounted the volume `errors=remount-ro`, and without the file
-`errors=continue`. Measured 2026-10-02 with udisks2 2.11.2 in a privileged container of the
-image, the host's udev shared, on a 64 MB loop image formatted by `mkntfs`. The image's file
-carries both keys ([`divergences.md`](divergences.md) § NTFSPLUS on every flavour).
-
-## A local pre-flight can exit 0 without running a changed build script
-
-buildah keys a `RUN` layer on its command string and its parent layer; the content behind a
-`--mount=type=bind,from=ctx` is not hashed into it. After a change under `build_files/` or
-`system_files/`, a pre-flight whose base layers are cached reports `Using cache` on the
-kmod-builder and build steps and exits 0 in about three minutes with an image built from the
-old scripts. Measured 2026-09-04: the closed flavour's pre-flight after a new feature printed
-ten `Using cache` lines and no `kmod ntfsplus:` line, while `--no-cache` produced the real
-build. CI is not affected, a fresh runner having no layer cache. `preflight-build.sh` judges
-the exit status first, then refuses a log without the scripts' own output
-(`build.sh: N scripts ran`, `tests: N passed`) as a cached build. The image id is no proof
-either way: the `LABEL` layer carries a fresh `created` stamp, so the id changes on every run,
-cached or not (measured 2026-09-05: a fully cached run committed a new id).
-
-## The OGC kernel's changelog is its git tag, not the RPM changelog
-
-`rpm -q --changelog kernel` on the image prints one inherited Nobara entry from February 2026
-and nothing else: OGC builds from stable tags in CI without a per-build changelog entry
-(measured 2026-09-04 on `7.2.1-ogc4.1.fc44`). The real changelog is the mirror
-https://github.com/OpenGamingCollective/linux, branch `ogc-<series>.y`, tagged `vX.Y.Z-ogcN`,
-where an RPM release like `7.2.1-ogc4.1` is the tag `v7.2.1-ogc4` plus the RPM build number.
-Two builds compare at `.../compare/<tagA>...<tagB>`. A `git log A..B` over that branch walks
-into the merged `features/*` histories and reports tens of thousands of commits, so filter on
-the OGC subject prefixes (`[FROM-ML]`, `[EXTERNALLY-MAINTAINED]`) instead. A stable bump
-rebases the patchset unchanged, so the whole delta is upstream's; kernel config changes live in
-the separate `kernel-packages` repository and never show in that diff.
-
-## NTFSPLUS can refuse a directory entry with a bare `EINVAL`, once
-
-On a volume under NTFSPLUS, `mkstemp` and `touch` in one directory failed with
-`Invalid argument` while the kernel log carried the chain
-`ntfs_attr_add(): Failed to add resident attribute`, `ntfs_ibm_add(): Failed to add AT_BITMAP`,
-`ntfs_ir_make_space(): Failed to modify INDEX_ROOT` (measured 2026-08-04, kernel
-`7.1.5-ogc5.1`, a Windows system volume with 504 GB free). Every tool reads the `EINVAL` as a
-bad name or an unwritable directory. The condition is transient: the same directories accepted
-the same names the next day on the same mount, the WSL metadata EAs made no difference, and the
-three files involved matched the source by checksum, so nothing was truncated. Before chasing
-permissions or names, read `journalctl -k -g 'ntfs: (device'` for the window; `rsync --inplace`
-skips the temporary file and goes through.
-
-## A skel file reaches no account that already exists
-
-`/etc/skel` is read once, by `useradd`, when it creates a home (useradd(8), `-k`). The Konsole
-`sessionui.rc` and the PowerShell profile shipped there since the first image were absent from
-every home of the three hosts that run it (measured 2026-09-07, `test -f` on each), while the
-two Plasma update scripts of the same feature had run, plasmashell replaying them per user. The
-user hook `12-bazzite-mx-copy-paste.sh` copies the two files at login when they are missing,
-the way `11-bazzite-mx-vscode-extensions.sh` seeds `settings.json`; a skel file added later
-needs the same.
-
-## KXmlGui writes the merged file back at the application's version
-
-The Konsole shortcut file ships with `version="1"` so that KXmlGui merges its
-`ActionProperties` into Konsole's own layout. At Konsole's next start the local file is
-rewritten as the full merged layout at Konsole's version, the `ActionProperties` kept (measured
-2026-09-07: 668 bytes seeded, 3812 bytes and `version="36"` after one start). The shortcut
-holds; a reader comparing the home copy with the skel copy finds them different.
-
-## `findmnt --verify` reports an unplugged `nofail` volume as an error
-
-A `nofail` row whose UUID is absent, the external disk that is not plugged in, gets `[E]
-unreachable on boot required source` from `findmnt --verify`, and exit status 1, the option
-notwithstanding (measured 2026-09-07, util-linux of Fedora 44, in a VM with such a row on the
-`ntfs` driver). `bazzite-mx-migrate` verifies the rewritten table before writing it,
-through `--tab-file`, and stops only on an error the current table does not already carry
-(`host.sh`); the messages are read under `LC_ALL=C`, findmnt localizing them. The verdict is the
-summary line findmnt ends with, never the presence of output: on a table with a row of fewer
-than three fields findmnt prints `parse error at line N -- ignored` and dies of SIGSEGV, status
-139, with no summary (measured 2026-09-07, util-linux 2.41.5), and a probe keyed on "printed
-anything" read that as a clean table; a table without the summary is refused, nothing written.
-The two streams have to be merged, and findmnt block-buffers its findings on stdout into a pipe
-while the summary on stderr is not buffered: past 4096 bytes of findings the summary lands
-inside a cut line, whose tail starts at column 0 and passes for a mount point, so before and
-after the rewrite the sets differed and a legitimate rewrite of a 28-row table was refused
-(measured 2026-09-07 in the build image). The helpers run findmnt under `stdbuf -oL`, and the
-self-test of `bazzite-mx-migrate` carries a 40-row table.
-
-## A fstab row may start with whitespace
-
-libmount skips the blanks before the first field, so `   UUID=… /mnt/data ntfs3 …` is a row
-`findmnt --tab-file` lists and the helpers' awk counts (measured 2026-09-08 in the build
-image). The rewriters' pattern allows leading blanks, kept as they are, and the self-test's
-rewrite table carries an indented row.
-
-## A triggered automount stacks the volume's type over `autofs`
-
-A fstab row with `x-systemd.automount` mounts `autofs` at its target; the first access mounts
-the volume over it and `findmnt -n -o FSTYPE <target>` lists both, `autofs` then the volume's
-type, one per line (measured 2026-09-10 on a triggered `ntfs3` row). `mount_fstype` of
-`host.sh` takes the last line on both code paths, the top of the stack, and
-`tests/helpers/verify-host.sh` proves it on a triggered `/mnt/auto2` next to the untriggered
-one.
-
-## Root's `flatpak list` misses the invoking user's installation
-
-`ujust verify-host` runs its helper through sudo, and `flatpak list` as root lists the system
-installation and root's own user one: the user who typed the recipe has a user installation of
-their own that root never sees (measured 2026-09-12 on the hub: 43 apps for the user, 41 for
-root, the two user-scope ones missing). `src_flatpaks` lists `--system` as root and `--user`
-through `runuser -u "$SUDO_USER"`, each status kept.
-
-## The SBOM referrer is syft JSON under the SPDX media type
-
-`reusable-build.yml` writes the SBOM with `syft -o syft-json` and attaches it with
-`--artifact-type application/vnd.spdx+json`, the shape of `ublue-os/bazzite`'s build.yml
-(`Generate SBOM` and `Upload SBOM` steps), and `changelog.sh` selects the referrer by that
-type. The document is syft's own format (`{"artifacts": […]}`, no `spdxVersion`; syft calls its
-media type `vnd.syft+json`), so an SPDX parser does not open the file a reader pulls by
-following the type. Measured 2026-09-12 on `:stable` with `oras discover` and `oras pull`. Kept
-as upstream's shape on purpose: the diff `changelog.sh` prints reads `.artifacts[]`.
-
-## The base's image-info.json and its OCI label can name different days
-
-`ghcr.io/ublue-os/bazzite@sha256:437920ba…` carries
-`org.opencontainers.image.version=44.20260908` and ships an `image-info.json` whose `version`
-is `44.20260907`. `resolve-base.sh` reads the label, so the `.dev` version of a sandbox build
-follows it (a release tag is the run's UTC date, `release-tag.sh`), while `10-image-info.sh`
-reads the file, so `base-version` and the `(Bazzite …)` of `version-pretty` follow the file: an
-image built from that base is `44.20260908.dev (Bazzite 44.20260907)`, and a `.dev` build
-without `VERSION` would be `44.20260907.dev`. Measured 2026-09-12 on the pre-flight image. Both
-numbers are the base's own; the image reports each from its source and neither is rewritten.
-
-## A FAIL branch died before its verdict
-
-Six smoke tests, at eight sites, built their `FAIL:` line as
-`lines=$(grep … "$file" | tr '\n' ' ')`: with the file empty, grep matched nothing and exited
-1, `pipefail` failed the assignment, `set -e` ended the test before its `echo`, and the runner
-saw a test that stopped early instead of the line naming the file (measured 2026-09-08 with an
-empty `vscode.repo` mounted over the image: 2 lines of output instead of 11, no `FAIL:`). The
-sibling shapes turned up one file at a time: `$(cmd || echo x)` under a command that prints its
-answer and exits non-zero (`grep -c` printed `0`, then `echo` printed another), a `head -n1` on
-a tool that prints several lines, `$(cmd)` inside an `echo` whose status nobody reads, an empty
-variable printed as a value, a fixture file read as empty when missing, a state change inside
-`if …; then` without an `else`. The two shapes a regex can see are rules 8 and 9 of
-`check-form.sh`; the rest is read by hand at review, listed here for that reading. One more
-shape has no pipe for rule 9 to see: a bare `var=$(jq …)`, `var=$(rpm -q …)`, `var=$(tail …)`
-or `var=$(a_function)` whose command exits non-zero on the state the test is there to catch
-(measured 2026-09-08: a master justfile that does not parse left `tests/70` at 3 lines of 80,
-an unreadable `image-info.json` left `tests/10` at none). A probe assigned in a test carries
-`|| true` and its `FAIL:` line prints the fallback.
-
-## `sunshine --version` needs a home directory
-
-Sunshine 2026.906.222525 (released 2026-09-06) creates `$HOME/.config/sunshine` in
-`config::parse` before it prints anything, `--version` included, and aborts with SIGABRT on an
-uncaught `std::filesystem` exception when it cannot; 2026.516.143833 printed first. In the
-build container `HOME` is `/root`, a link to `/var/roothome` that the image does not carry, so
-the `41-sunshine` smoke test went red on the day the release landed (measured 2026-09-07, gdb
-backtrace in the failed layer; `HOME=/tmp` printed the version). The test lends the binary a
-temporary home; a booted host has one.
-
-## Docker's `FORWARD` policy cuts libvirt's NAT guests off
-
-A guest on libvirt's `default` network pinged `192.168.122.1` and nothing beyond, and
-`curl https://ghcr.io/v2/` timed out (measured 2026-09-07 on a host running the image, Docker
-CE 29.8.0 with its iptables backend, libvirt 12.0.0 with its nftables backend, firewalld off;
-the probe was a network namespace on a veth attached to `virbr0`, the forwarding path of a
-tap). libvirt's `ip libvirt_network` table accepts the guest's packets in its own `forward`
-chain; the packet then traverses Docker's `ip filter` `FORWARD` chain, whose policy dockerd set
-to `DROP` when it enabled forwarding, and no rule there matches a `virbr0` packet: an accept in
-one nftables base chain is not final for the others. Docker evaluates `DOCKER-USER` first and
-never flushes it, so `iptables -I DOCKER-USER -i virbr+ -j ACCEPT` and its `-o` twin restore
-the route at once, and they survived `systemctl restart docker`. That pair also skips Docker's
-own ingress rules in the filter table for every container; the image ships a narrower chain,
-`BAZZITE-MX-LIBVIRT`, built by `bazzite-mx-libvirt-forward` from a `docker.service` drop-in
-after dockerd is ready ([`divergences.md`](divergences.md) § Virtualization and quickemu).
-Docker 29.8.0 protects a running container on its own as well: its `raw` table drops every
-packet to the container's address that does not enter through `docker0` (one rule per
-container, published ports or not, gone when the container stops), so a guest reaches a
-container only through a port published on the host whatever the filter table says (measured
-the same day: the guest got http 200 on the published port, nothing on the container's address,
-with either form). No upstream image carries a counterpart (`git grep DOCKER-USER` empty in
-bazzite, bazzite-dx, aurora and amyos).
-
-## A `#` inside an fstab field is not a comment
-
-Only a `#` that is the first non-blank character of a line opens a comment for libmount, so
-`LABEL=Disco#2 /mnt/Disco2 ntfs defaults 0 0` is a row `findmnt --verify --tab-file` parses
-with no parse error and `findmnt --tab-file -o SOURCE,TARGET,FSTYPE` lists (measured 2026-09-12
-on a scratch table, util-linux 2.41.5). The pattern excludes `#` only as the first character of
-the field, `[^#[:space:]][^[:space:]]*`, in `add_ntfs_errors_option` of `host.sh`; the self-test
-of `bazzite-mx-migrate` carries a row whose label holds a `#` next to a commented-out row that
-would otherwise match. Windows volumes reach the state: a `#` is legal in an NTFS label.
-
-## A trailing `2> /dev/null` does not silence a failed redirection
-
-Redirections are applied left to right and a `>` that fails ends the command there, so bash
-reports the error before a `2> /dev/null` further right has been applied. A helper
-(`bazzite-mx-ntfsplus-setup`, since removed) writing
-`/etc/modprobe.d/bazzite-mx-ntfsplus.conf.new` as `text > "$file.new" 2> /dev/null` leaked for
-that reason: as `nobody` under `LC_ALL=it_IT.UTF-8` it printed `bash: riga 11:
-/etc/modprobe.d/bazzite-mx-ntfsplus.conf.new: Permesso negato` above its own `ERROR:` line
-(measured 2026-09-12 in the pre-flight image). `2> /dev/null > file` is the order that silences
-it, and on the same run the `ERROR:` line stood alone. `write_modules_load_file` of
-`bazzite-mx-msi-setup` reads that way.
-
-## A recipe's description is the LAST comment line above it
-
-`just --list`, which `ujust` runs, shows one description per recipe and takes it from the last
-comment line above the recipe, not from the whole comment block. Measured 2026-09-12 with just
-1.57.0: a two-line comment lists as `foo # second line of the description`, the first line
-lost. So the description comments of `82-bazzite-sunshine.just` (113 columns) and
-`95-bazzite-mx.just` (102 columns) stay on one line: wrapping them to the 100 columns of
-`docs/conventions.md` § Form would silently cut what a user reads in `ujust`. `.just` files are
-outside the shell catalogue `check-form.sh` measures, so nothing enforces the limit there
-anyway.
-
-## cosign 3.1.3 deprecates the flag the signature layout needs
-
-`cosign sign -y --new-bundle-format=false --use-signing-config=false <ref>` opens with "Flag
---new-bundle-format has been deprecated, this will be the only supported format in future
-versions" (measured 2026-09-12 with the pinned cosign v3.1.3). The flag still works and
-`reusable-build.yml` and `sign-image.yml` need it off: the new bundle format is not the layout
-`policy.json`'s `sigstoreSigned` reads on a host (containers/container-libs#388,
-coreos/rpm-ostree#5509). The release that removes it signs images a host cannot verify, and
-`refresh-pins.sh --apply` would carry the pin past it with an `OK` row, reading the tag alone.
-
-## Two build-log warnings come from the vendors
-
-A pre-flight on the 44.20260921 base (measured 2026-09-23) prints two warnings the repository
-cannot remove. `Warning: skipped OpenPGP checks for 1 package from repository: @commandline` is
-dnf5 installing the GitKraken RPM, which its vendor does not sign; `31-git-tools.sh` checks the
-payload digests and passes `--no-gpgchecks` on purpose.
-`libsemanage.semanage_rename: WARNING: rename(...) failed: Invalid cross-device link` is the
-`%post` of Fedora's `swtpm-selinux` writing the SELinux store on the container's overlay: it
-falls back to a copy, and the image carries the package's three modules (`semodule -l`).
-
-The same log carries
-`modprobe: FATAL: Module uhid not found in directory /lib/modules/<kernel>`, from the `%post`
-of Sunshine loading `uhid` for the kernel the build runs on: the building host's,
-`7.0.0-1012-azure` on the runner, never the image's. The image carries `uhid.ko` for its own
-kernel and the package's `60-sunshine.conf` loads it at boot, the file `tests/41-sunshine.sh`
-requires with `uhid` in it. The `%post` then prints
-`rpm-ostree environment detected, skipping post install steps`: it finds `rpm-ostree` in the
-base and leaves out its udev reload.
-
-The other `Failed` and `Conflict` lines, the same in the three flavours, are not warnings
-either. `Failed to preset unit: Unit ublue-user-setup.service does not exist`, once, is the
-`%post` of `ublue-setup-services` running `systemd-update-helper install-system-units` on a
-unit the package ships only under `/usr/lib/systemd/user/`; `30-ide.sh` enables it with
-`systemctl --global`. `Failed to connect to audit log, ignoring: Invalid argument` and
-`plugdev.conf:1: Conflict with earlier configuration for group 'plugdev'` come from the
-sysusers scriptlets of the packages installed: `systemd-sysusers --dry-run` in the base image
-alone prints both, `plugdev.conf` belonging to no package and colliding with `openrazer.conf:3`
-of `openrazer`. The `Conflict` lines for group `'libvirt'` that name
-`/usr/lib/sysusers.d/bazzite-mx-groups.conf:4` are the `g libvirt -` of libvirt's scriptlets
-meeting the gid the image fixes first ([`divergences.md`](divergences.md) § Docker CE).
-
-## A module built against kernel-devel gets no BTF
-
-kbuild writes a module's BTF with pahole against `vmlinux` in the kernel build tree. The base's
-`kernel-devel` ships no `vmlinux` and no pahole, so every module printed
-`Skipping BTF generation … due to unavailability of vmlinux`, and on the OGC kernel
-`warning: pahole version differs from the one used to build the kernel`
-(`CONFIG_PAHOLE_VERSION=131`; Fedora 44 ships dwarves 1.30 and, in testing, 1.32; measured
-2026-09-23). `scripts/extract-vmlinux` recovers a `vmlinux` with its `.BTF` section from the
-kernel image, and pahole 1.31 built from its tag gives the modules `.BTF` and `.BTF.base`,
-which `strip --strip-debug` keeps.
-
-## An arithmetic syntax error escapes `set -e`
-
-Under `set -euo pipefail`, `x=$((5 - $(printf '')))` prints `syntax error: operand expected`
-and bash drops the rest of the top-level command it is running: inside a function, the
-function's remaining lines and both branches of the caller's `if … else … fi` never ran; inside
-a `for` body, the loop stopped at its first pass. The script went on with its next line and
-ended with the status of the last command it ran, 0 after an `echo`; only a dropped command
-that is the script's last, as `main "$@"` is, ends it with 1 (measured 2026-09-23 with bash
-5.3.9). `(( n += $(printf '') ))` is an ordinary failure with status 1, which `set -e` stops
-on. Rule 10 of `check-form.sh` refuses a `$( )` inside `$(( ))`.
-
-## A scriptlet rewrote a packaged `.pyc`
-
-The `%post` of `libvirt-daemon-driver-network`, installed by `22-virtualization.sh`, runs
-`firewall-cmd --reload --quiet`, a `#!/usr/bin/python3 -sP` script. At start Python imports
-`_distutils_hack` through `distutils-precedence.pth`, and the base's `__init__.cpython-314.pyc`
-records a source mtime of `0x69af5f00` where the source has 0, so the interpreter compiles it
-again and writes it over the packaged file. Measured 2026-09-23 on the 44.20260921 base:
-`rpm -V --nomtime python3-setuptools` printed
-`S.5...... /usr/lib/python3.14/site-packages/_distutils_hack/__pycache__/__init__.cpython-314.pyc`
-in the three pre-flight images and nothing in their three bases; in the base,
-`firewall-cmd --reload --quiet` alone (status 36) sufficed for `rpm -V --nomtime` to print the
-same line, and with `PYTHONDONTWRITEBYTECODE=1` in front it exited 0. `lib/env.sh` exports the
-variable to every build script and `tests/run.sh` to every test. The last gate of the
-`Containerfile` requires `rpm -V --nomtime python3-setuptools` clean on the final image, which
-holds what the build RUN and the test RUN wrote: without the variable, the `python3` of
-`tests/33-mise.sh` makes a rewrite of its own.
-
-## An anonymous probe of a GHCR package never published answers 403
-
-`skopeo list-tags --no-creds docker://ghcr.io/matrixdj96/<package>` lists the tags of the three
-published packages, and for a package never published fails with
-`Requesting bearer token: received unexpected HTTP status: 403 Forbidden`; logged in, the same
-probe fails with `fetching tags list: name unknown` (measured 2026-10-01 with skopeo on this
-project's packages and a never-published name). `release-tag.sh` reads `name unknown` as a
-package with no tag taken and any other failure as a failed probe, so the version job of
-`release.yml` logs in to GHCR before it resolves the tag: anonymously, a flavour not yet
-published would stop the run.
-
-## A sysusers `m` line on a group of the base reaches only `/etc/gshadow`
-
-The `m qemu kvm` of `qemu-common` and `libvirt-qemu` and the `m clevis tss` of `clevis` add the
-member, during the build, to `/etc/gshadow` alone (`kvm:!*::qemu`, `tss:::clevis`): the base
-keeps `kvm` and `tss` in `/usr/lib/group`, which `systemd-sysusers` leaves alone, and
-`/etc/group` has no line for either. The image then answered `id qemu` with `groups=107(qemu)`,
-and a host's own `systemd-sysusers` run left it so. Measured 2026-10-03 in the pre-flight image
-`f7272bf8b1e3`. `carry_gshadow_members` in `95-clean-stage.sh` carries the members into
-`/usr/lib/group`, and `tests/95-clean-stage.sh` requires every `m` line to resolve.
-
-## `groupmod -g` fails on a `/usr/lib/passwd` user whose primary gid is the old one
-
-`groupmod -g` also moves every user whose primary gid is the group's old one, and finds them through
-NSS: on a v1 host whose `/etc/group` had `docker:x:959:…`, the image's `wsdd` (`/usr/lib/passwd`,
-dynamic gid 959) resolved its primary group to `docker`, and `groupmod -o -g 995 docker` stopped on
-«user 'wsdd' does not exist in /etc/passwd», exit 10, after the gid walk had already run:
-`ublue-system-setup.service` failed at every boot and `docker` kept 959. Reported from a host on
-bazzite-63 44.20261027, reproduced 2026-11-03 in the pre-flight image without the fixture prefix;
-under `--prefix` groupmod reads only the prefix's files, so the smoke test never saw it.
-`10-bazzite-mx-groups.sh` rewrites the gid field of the group's `/etc/group` line instead, and
-`tests/21-container-runtime.sh` requires a user on the old gid to keep it.
-
-## The foreground booster can start before KWin and abort once
-
-`plasma-foreground-booster.service` (Terra's `plasma-foreground-booster-dmemcg`, source
-`pixelcluster/kcgroups`) is wanted by `plasma-workspace.target` with no `After=` on
-`plasma-kwin_wayland.service`. On the hub's first boot of 45.20261104 it started at 20.479 s, KWin
-at 20.521 s: `foreground_booster` found no Wayland display, aborted with a core dump, and its
-`Restart=on-failure` brought it up on the second try. On 44 it lost no race: on the hub it started
-at 25.5 s, after KWin, and it came after KWin on three boots of a second host. Measured 2026-11-04.
-The image leaves the base's unit as it is; each release test reads the user journal for the abort.
-
-## NetworkManager 1.58 drops the DHCP router when option 121 has no default route
-
-Since 1.58 the internal DHCPv4 client ignores option 3 (Router) when the lease carries option
-121 (Classless Static Route), as RFC 3442 asks (NetworkManager's NEWS). A server that sends
-option 121 without a `0.0.0.0/0` entry leaves the link with its address and static routes but
-no default route; the journal says
-`rfc3442_classless_static_routes (option 121) is present but has no default route`. On Fedora
-44, NetworkManager 1.56 still installed the option-3 gateway.
-Measured 2026-11-04 on the hub's wired link after the rebase to 45.20261104; fixed on the DHCP
-server by adding `0.0.0.0/0` to option 121. The image changes nothing: the fix belongs to the
-server, or to the host's connection profile (`ipv4.routes`).
-
-## Committing a RUN that added entries under `/etc` stamps `/etc`
-
-A RUN from the base that installs a package (`dnf5 install cowsay`) and then sets every file
-under `/usr`, `/etc` and `/opt` to the epoch reads `/etc` at the epoch inside the RUN, yet the
-committed layer carries `/etc` (and `/`) at the moment of the commit; a RUN that only resets
-leaves `/etc` at the epoch (measured 2026-11-05, rootless podman 6.1.3, buildah 1.45.1). The
-build RUN ends with the reset of `95-clean-stage.sh` and so ships a stamped `/etc`, and every
-rpm query of a later RUN rewrites `rpmdb.sqlite-shm`: the last RUN of the Containerfile resets
-them again after `rpm -V`, as `ublue-os/bazzite` resets in `finalize.sh`, a RUN after
-`build.sh`'s, and `check-image.sh` refuses an image with a file off the epoch.
-
-## A repository's own `skip_if_unavailable=True` beats the main setting
-
-`skip_if_unavailable=False` in `[main]` of `dnf.conf`, written by `dnf5 config-manager setopt` or
-passed as `--setopt=skip_if_unavailable=False`, fails `dnf5 makecache` on an unreachable repository
-whose file does not set the option, and skips one whose file says `True`; only
-`--setopt='*.skip_if_unavailable=False'` fails both (measured 2026-11-05 on the Fedora 45 base, dnf5
-with a `127.0.0.1:9` baseurl, offline). The glob is not an option on this base: with it `dnf5
-makecache --refresh` fails on `updates-archive`, whose `repomd.xml` names a `primary.xml.zck` the
-server answers 404 for (`fedoraproject-updates-archive.fedoraproject.org/fedora/45/x86_64/`, same
-date). `00-prep.sh` therefore sets the main value, as `ublue-os/bazzite` does in
-`build_files/build.sh`, and the repositories whose files say `True` (Fedora's `updates-archive`
-and `fedora-cisco-openh264`, the base's COPRs and negativo17, our `mise` and `sunshine`) are still
-skipped when unreachable; an install from one of them still fails on the missing package.
-
-## git.kernel.org drops connections from GitHub runners
-
-The kmod builder fetched pahole's tag from `git.kernel.org`: an HTTP 502 on 2026-11-11, then
-connection timeouts on 2026-11-16 (two jobs) and on 2026-11-17, when two of three flavours of
-one release logged `Failed to connect to git.kernel.org:443` after about 132 s on all five
-tries of `fetch_retry`, while the third flavour fetched it. `build-kmods.sh` fetches it from
-`github.com/acmel/dwarves`, the mirror kept by pahole's maintainer, which stays inside
-GitHub's network: every tag it holds is the same tag object as on `git.kernel.org` (`v1.31` is
-tag `4d202bc` on commit `1f2805b` on both), and only `v1.23` and `v1.25` are missing (measured
-2026-11-17).
+- Cause: `-n -v` says whether modprobe would act now; `--show-depends` says whether the alias
+  resolves, and honours a blacklist.
+- Do: read `--show-depends`, as `55-ntfsplus.sh`, its test and `check-image.sh` do.
+
+### `fs-ntfs` resolves to `ntfs3` too
+
+On 6.18 with `CONFIG_NTFS_FS` set, `ntfs3` registers a read-only `ntfs` type and carries the
+`fs-ntfs` alias (`register_as_ntfs_legacy` in `fs/ntfs3/super.c`). Measured 2026-10-22:
+`6.18.52-ogc1.1` leaves the symbol unset, `6.18.56-ogc1.1` sets it, and `55-ntfsplus.sh`
+failed.
+
+- Do: on a kernel whose `ntfs3` carries `fs-ntfs`, `55-ntfsplus.sh` writes the routing file
+  ([`divergences.md`](divergences.md) § Which driver gets the type `ntfs`). With it,
+  `modprobe -n --show-depends fs-ntfs` prints `updates/ntfs.ko` alone.
+
+### `mount -t ntfs` lands on ntfs-3g
+
+With NTFSPLUS loaded, `mount -t ntfs` still mounts `fuseblk` (measured 2026-09-04). fstab rows,
+`.mount` units and `mount -t auto` do the same.
+
+- Cause: `mount(8)` hands a type with a `/sbin/mount.<type>` helper to that helper first. The
+  ntfs-3g package links `mount.ntfs` and `mount.ntfs-fuse` to `mount.ntfs-3g`. `mount -i` skips
+  the helper but has no fstab form.
+- Do: `55-ntfsplus.sh` removes the two generic links; `mount.ntfs-3g` stays as the FUSE route.
+  `check-image.sh` checks they are gone.
+
+### A module passes every build check and panics at boot
+
+An NTFSPLUS commit that predated an iomap fix built green and passed vermagic, then every host
+with an NTFS fstab row panicked seconds after `Switching root`. The journal and pstore were
+empty; only the console showed it (measured 2026-08-28).
+
+- Cause: a runtime API mismatch, which no build-time guard sees.
+- Do: prove every module change on a booted target kernel. For NTFSPLUS the fork's CI boots the
+  images' kernels before it moves the tag the build follows; a pinned module bump takes a
+  booted host.
+
+### Files on an NTFS volume are 0777
+
+An `ntfs` row without `umask`, `fmask` or `dmask` makes an object without `$LXMOD` 0777 under
+NTFSPLUS, writable by every account; `ntfs3` masks with the mounting process's umask and gives
+0755 (measured 2026-10-01, defaults read in each driver's `super.c`).
+
+- Do: give every `ntfs` row a mask ([`divergences.md`](divergences.md) § Mount options).
+- Under a mask the two drivers agree (measured 2026-07-30): modes come from the WSL EAs
+  `$LXMOD`, `$LXUID`, `$LXGID`.
+- Two differences, both on ntfs3: `$LXUID`/`$LXGID` beat `uid=`/`gid=`, and the DOS read-only
+  attribute drops write bits.
+
+### udisks refuses every NTFS mount
+
+``Mount option `errors=remount-ro' is not allowed`` after adding the option to
+`ntfs:ntfs_defaults` in `/etc/udisks2/mount_options.conf` (measured 2026-10-02, udisks2
+2.11.2).
+
+- Cause: the file replaces each builtin set whole, key by key, and a `_defaults` option must be
+  in `_allow` too.
+- Do: set both keys, as the image's file does.
+
+### NTFSPLUS answers `Invalid argument` on a file create
+
+`mkstemp` and `touch` in one directory fail with `EINVAL`; the kernel log shows
+`ntfs_attr_add(): Failed to add resident attribute`, then `ntfs_ibm_add()` and
+`ntfs_ir_make_space()` failures (measured 2026-08-04, kernel `7.1.5-ogc5.1`). It is transient:
+the same names went through the next day on the same mount.
+
+- Do: before chasing permissions or names, read `journalctl -k -g 'ntfs: (device'` for the
+  window. `rsync --inplace` skips the temporary file and goes through.
+
+### The OGC kernel has no RPM changelog
+
+`rpm -q --changelog kernel` prints one inherited Nobara entry (measured 2026-09-04).
+
+- Do: read the git tags of <https://github.com/OpenGamingCollective/linux>, branch
+  `ogc-<series>.y`. The RPM release `7.2.1-ogc4.1` is tag `v7.2.1-ogc4` plus the build number;
+  compare two builds at `.../compare/<tagA>...<tagB>`.
+- A `git log A..B` walks the merged `features/*` histories: filter on the OGC subject prefixes
+  `[FROM-ML]` and `[EXTERNALLY-MAINTAINED]`.
+- Kernel config changes live in the separate `kernel-packages` repository.
+
+## CI and registry
+
+### Built files ship with a NUL tail
+
+A base file modified in place (`>>`, `cat tmp > file`, an sqlite write) ships with a NUL tail,
+while every read during the build looks right. Measured 2026-09-02 on `ubuntu-24.04` (kernel
+6.17.0-1022-azure); `ubuntu-26.04` (kernel 7.0.0-1012-azure) was clean in 4 of 4 probes.
+
+The probe: modify base files both in place and by temp-and-rename, then read the built image
+cold after `drop_caches` and from the chunked artefact. On 6.17-azure the in-place copies were
+torn and the renamed copies intact.
+
+- Do: build on `ubuntu-26.04`. A runner on a 6.17-azure kernel brings the defect back, and the
+  image carries no NUL sweep.
+
+### The build runs out of disk
+
+`bazzite-nvidia-open` died with `no space left on device` while committing the `build.sh` layer
+(measured 2026-11-04).
+
+- Do: the build job opens with `jlumbroso/free-disk-space` v2.0.0 on the options of
+  `ublue-os/bazzite`'s `build.yml`. It saved 9.2 GiB; the lowest point of the job had 47 to 52
+  GiB free (measured 2026-11-05).
+- `ublue-os/remove-unwanted-software` v9 is not an alternative: on `ubuntu-26.04` its
+  `apt-get remove -y powershell` exits 100 (measured 2026-09-02).
+
+### `skopeo` cannot read `containers-storage:`
+
+`skopeo inspect containers-storage:<image>` in a rootless runner job dies with
+`Error during unshare(...): Operation not permitted`; podman works (measured 2026-09-02).
+
+- Do: read a local image with `podman image inspect`; use skopeo on `docker://` only.
+
+### A workflow on a branch answers 404
+
+`gh run list --workflow release.yml`, its API path and `gh workflow run --ref <branch>` answer
+`workflow release.yml not found on the default branch` while the file exists only on a branch
+(measured 2026-09-02).
+
+- Do: dispatch a workflow on a branch only once its file is on the default branch too. Read the
+  runs from the repository-wide endpoint filtered on `.path`, as `watch-upstream.sh` does.
+
+### `cosign verify --key` fails on Bazzite's image
+
+On `ghcr.io/ublue-os/bazzite:stable`, cosign v3.1.3 fails with "no matching attestations:
+expected key signature, not certificate" and never reaches the `.sig`: the SLSA provenance
+referrer is certificate-signed. An image of ours with the wrong key fails with "comparing
+public key PEMs" (measured 2026-09-03).
+
+- Do: `cosign_rejected` in `gate-release.sh` treats both as a rejection of the signing material
+  and leaves transport errors inconclusive.
+
+### cosign warns that `--new-bundle-format` is deprecated
+
+`cosign sign --new-bundle-format=false` prints the deprecation (measured 2026-09-12, v3.1.3).
+The flag still works and is needed: the new format is not the layout `policy.json`'s
+`sigstoreSigned` reads on a host (containers/container-libs#388, coreos/rpm-ostree#5509).
+
+- Do: before a cosign bump, check the release still has the flag. `refresh-pins.sh` reads the
+  tag alone: `--check` would list a release that dropped it as current, and `--apply` would
+  write it.
+
+### `ghcr-cleanup-action` ignores a package pattern
+
+`packages` is a list of literal names unless `expand-packages: true`, which a wildcard turns on
+by itself and which needs a classic PAT, not `GITHUB_TOKEN`. `use-regex: true` reaches
+`delete-tags` and `exclude-tags`; only with `expand-packages` as well does the whole `packages`
+string become one regex (`src/main.ts`, `src/config.ts` at v1.2.2, read 2026-09-06).
+
+- Do: name each package in full, as `clean.yml` does. Keep its `use-regex: true`: its
+  `exclude-tags` is a regex, and without the flag nothing protects `:stable` and `:staging`.
+
+### An anonymous GHCR probe answers 403
+
+`skopeo list-tags --no-creds` on a package never published fails with `403 Forbidden`; logged
+in, it fails with `name unknown` (measured 2026-10-01).
+
+- Do: log in before probing. The version job of `release.yml` does, and `release-tag.sh` reads
+  `name unknown` as a package with no tags.
+
+### The SBOM does not open as SPDX
+
+The SBOM referrer has the type `application/vnd.spdx+json` but holds syft JSON
+(`{"artifacts": [...]}`, no `spdxVersion`), as `ublue-os/bazzite`'s `build.yml` attaches it
+(measured 2026-09-12 with `oras pull`).
+
+- Do: read it with a syft-JSON reader. `changelog.sh` reads `.artifacts[]`; the shape stays
+  upstream's on purpose.
+
+## Host
+
+### `bootc` stays incompatible after removing a layered package
+
+A layered package the new image ships becomes an inactive request: `rpm-ostree status` lists it
+nowhere, but `requested-packages` in the JSON and the origin's `[packages] requested=` keep it,
+and bootc reports `incompatible: true` (measured 2026-09-03).
+
+- Do: read every `requested-*` list. `layered_requests` in `host.sh` does, for `verify-host`
+  and `migrate` alike.
+
+### The rebase fails on a local RPM
+
+A host with 1Password installed from a local file (`rpm-ostree install ./1password.rpm`) fails
+on an image that ships a newer one: "cannot install both ... from @commandline and ... from
+@System" (measured 2026-09-04). The same package from the vendor repository rebases fine, being
+re-resolved against the new base.
+
+- Do: drop the request in the rebase transaction itself,
+  `rpm-ostree rebase --uninstall=<nevra> <target>` ([`migration.md`](migration.md) § When step
+  1 fails).
+
+### A rollback on a dated tag never updates
+
+After `ujust migrate <tag>` or `bootc switch` onto a dated tag, the host moved on and that tag
+was pruned from GHCR: the rollback deployment still boots, but `bootc upgrade` on it finds
+nothing (measured 2026-09-04).
+
+- Do: nothing; the next upgrade of the booted deployment replaces the rollback. `verify-host`
+  reads only the booted deployment, so the stale rollback shows in `rpm-ostree status` alone. A
+  host booted on a dated tag gets a `FAIL:` line instead: run `ujust migrate stable`.
+
+### `ublue-system-setup.service` fails on `groupmod`
+
+`groupmod -o -g 995 docker` stopped on "user 'wsdd' does not exist in /etc/passwd", exit 10, at
+every boot (reproduced 2026-11-03).
+
+- Cause: `groupmod -g` moves every user whose primary gid is the old one, found through NSS; a
+  `/usr/lib/passwd` user such as `wsdd` is not in `/etc/passwd`. Under `--prefix` groupmod
+  reads only the prefix, so the smoke test missed it.
+- Do: `10-bazzite-mx-groups.sh` rewrites the gid field of the `/etc/group` line instead.
+  `tests/21-container-runtime.sh` requires a user on the old gid to keep it.
+
+### `findmnt --verify` fails on an unplugged `nofail` disk
+
+A `nofail` row whose UUID is absent gets `[E] unreachable on boot required source` and exit 1
+(measured 2026-09-07).
+
+- Do: `bazzite-mx-migrate` stops only on an error the current table does not already carry
+  (`host.sh`), read under `LC_ALL=C`.
+- Judge by the summary line, never by output: a row of fewer than three fields makes findmnt
+  print `parse error` and die of SIGSEGV with no summary (util-linux 2.41.5). A table without
+  the summary is refused.
+- Run it under `stdbuf -oL`: past 4096 bytes the block-buffered stdout splits a line around the
+  stderr summary. The self-test carries a 40-row table.
+
+### A fstab row starts with whitespace
+
+libmount skips blanks before the first field, so an indented row is a real row (measured
+2026-09-08).
+
+- Do: the rewriters' pattern allows leading blanks and keeps them. The self-test carries an
+  indented row.
+
+### A `#` inside an fstab field
+
+`LABEL=Disco#2 /mnt/Disco2 ntfs defaults 0 0` is a valid row: only a `#` that is a line's first
+non-blank character opens a comment (measured 2026-09-12, util-linux 2.41.5). An NTFS label may
+hold a `#`.
+
+- Do: exclude `#` only as a field's first character, as `add_ntfs_errors_option` in `host.sh`
+  does with `[^#[:space:]][^[:space:]]*`.
+
+### `findmnt` lists `autofs` and the volume's type
+
+A triggered `x-systemd.automount` row stacks the volume over `autofs`, and
+`findmnt -n -o FSTYPE <target>` prints both, one per line (measured 2026-09-10).
+
+- Do: take the last line, as `mount_fstype` in `host.sh` does.
+
+### `verify-host` misses the user's Flatpaks
+
+`ujust verify-host` runs as root, and root's `flatpak list` cannot see the invoking user's
+installation (measured 2026-09-12: 43 apps for the user, 41 for root).
+
+- Do: list `--system` as root and `--user` through `runuser -u "$SUDO_USER"`, as `src_flatpaks`
+  in `host.sh` does.
+
+### The 1Password browser extension never connects
+
+`1Password-BrowserSupport` gets `ConnectionReset`, and the app logs
+`invalid group attempted to connect, rejecting remote` and `PipeAuth` (measured 2026-09-03,
+1Password 8.12.34).
+
+- Cause: the app rejects a `onepassword` gid below 1000. NixOS documents it
+  (`nixos/modules/misc/ids.nix`, "1Password requires that its GID be larger than 1000"), as do
+  the Gentoo overlays carrying `acct-group/onepassword`.
+- Do: `40-desktop-apps.sh` creates `onepassword` and `onepassword-mcp` with gids 31001 and
+  31002, NixOS's values.
+
+### The Toolbox helper reads a Toolbox it did not install
+
+A private marker cannot identify a JetBrains Toolbox unpacked by hand.
+
+- Do: `bazzite-mx-jetbrains-toolbox` reads the build from the tarball's own `bin/build.txt`
+  (equal to the feed's `build` field, measured 2026-09-05) and refuses a tree without it.
+
+### mise puts the dotnet SDK outside its installs directory
+
+`mise install dotnet@10` installs every SDK into one root and links
+`~/.local/share/mise/installs/dotnet/<version>` to it: `dotnet.dotnet_root`, else
+`$DOTNET_ROOT`, else `~/.local/share/mise/dotnet-root` (`dotnet_root()` in mise's
+`src/plugins/core/dotnet.rs`; measured 2026-10-03).
+
+- A hand-installed SDK in `~/.dotnet` with `DOTNET_ROOT` exported gets the new SDK beside it
+  and its `dotnet` muxer rewritten (measured 2026-09-05).
+- `ujust setup-dev help` says so.
+
+### A skel file is missing from an existing home
+
+`/etc/skel` is copied only by `useradd` when it creates a home (useradd(8), `-k`). The Konsole
+`sessionui.rc` and the PowerShell profile were absent from every existing home (measured
+2026-09-07).
+
+- Do: a user hook copies a missing file at login, as `12-bazzite-mx-copy-paste.sh` does. A skel
+  file added later needs the same.
+
+### The Konsole shortcut file in the home differs from skel
+
+The file ships with `version="1"` so KXmlGui merges its `ActionProperties`. At Konsole's next
+start KXmlGui rewrites it as the full layout at Konsole's version (measured 2026-09-07: 668
+bytes became 3812, `version="36"`).
+
+- Do nothing: the shortcut holds.
+
+### The kvmfr helper leaves `qemu.conf` unchanged
+
+Bazzite's DX kvmfr helper uncomments `cgroup_device_acl` by matching the whole commented block,
+`/dev/kvm` line included. This base's `/etc/libvirt/qemu.conf` has no `/dev/kvm` in that block,
+so the edit matches nothing (measured 2026-09-06).
+
+- Do: our helper leaves the edit out. Re-read the block if a libvirt update brings upstream's
+  block back.
+
+### The kvmfr helper writes under `/root`
+
+`ujust setup-virtualization` runs the helper through sudo, as upstream does, and the image's
+sudoers sets `always_set_home` (measured 2026-09-08). So `HOME=/root` and `USER=root`: the
+SELinux policy lands in `/root/.config/selinux_te/`, and `chown "$USER:qemu" /dev/kvmfr0` gives
+the device to root.
+
+- Kept as upstream wrote it: the helper is a step-for-step port of Bazzite's
+  ([`divergences.md`](divergences.md) § The `setup-virtualization` recipe).
+
+### libvirt NAT guests reach nothing beyond the host
+
+A guest on libvirt's `default` network pings `192.168.122.1` and nothing else while Docker runs
+(measured 2026-09-07, Docker CE 29.8.0 on iptables, libvirt 12.0.0 on nftables).
+
+- Cause: dockerd sets the `ip filter` `FORWARD` policy to `DROP`, and no rule there matches
+  `virbr0`. An accept in libvirt's nftables chain is not final for other base chains.
+- Do: the image's `bazzite-mx-libvirt-forward`, run from a `docker.service` drop-in, builds the
+  `BAZZITE-MX-LIBVIRT` chain under `DOCKER-USER` ([`divergences.md`](divergences.md) § Docker
+  and libvirt NAT). A blanket `iptables -I DOCKER-USER -i virbr+ -j ACCEPT` also works but
+  skips Docker's ingress rules for every container.
+- A guest reaches a container only through a port published on the host: Docker's `raw` table
+  drops packets to a container's address that do not enter through `docker0`.
+
+### The foreground booster aborts once at login
+
+`plasma-foreground-booster.service` (Terra's `plasma-foreground-booster-dmemcg`) has no
+`After=` on `plasma-kwin_wayland.service`. When it starts first it finds no Wayland display,
+dumps core, and `Restart=on-failure` brings it up (measured 2026-11-04 on Fedora 45).
+
+- Do nothing: the image keeps the base's unit. One core dump of `foreground_booster` at login
+  is this race, not a fault.
+
+### No default route after a DHCP lease
+
+NetworkManager 1.58 ignores option 3 (Router) when the lease carries option 121, as RFC 3442
+asks (NetworkManager's NEWS). The journal says
+`rfc3442_classless_static_routes (option 121) is present but has no default route` (measured
+2026-11-04; 1.56 on Fedora 44 still used option 3).
+
+- Do: add `0.0.0.0/0` to option 121 on the DHCP server, or set `ipv4.routes` in the host's
+  connection profile. The image changes nothing.

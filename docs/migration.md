@@ -1,86 +1,93 @@
 # Bringing a host onto this image
 
-A Bazzite host that has never run one of these images reaches the signed origin through
-`ujust migrate`. A host already on one of them is re-checked with `ujust verify-host`, which
-names every defect and the recipe that fixes it. Both recipes ship in the image; their root
-halves are `/usr/libexec/bazzite-mx-migrate` and `/usr/libexec/bazzite-mx-verify-host`.
+How to move a Bazzite host onto bazzite-mx, and what each `ujust verify-host` line means. The
+README's Installation section is the short version of the same steps.
 
-Contents: what a checked host looks like · a Bazzite host that has never run this image (the
-first rebase, the recipe) · a host already on one of these images · notes per class of host.
+Contents:
 
-## What a checked host looks like
+- Before you start
+- Move the host
+- What `ujust migrate` does
+- Read the `verify-host` report
 
-`ujust verify-host` prints one `OK:`, `FAIL:`, `SKIP:` or `INFO:` line per check and exits 1 on
-any `FAIL:`. It is run from the user's session and runs the checks as root through `sudo`,
-`bootc status` needing it; `sudo ujust verify-host` stops at the recipe's own guard, "Please do
-not run this command as root". Every check passes when:
+## Before you start
 
-- `bootc status` reports the booted deployment compatible. bootc marks the origin incompatible
-  on any rpm-ostree group. No layered package, no local package, no base removal or replacement,
-  no requested module and no local initramfs regeneration may be left. A request the image
-  already satisfies is no longer layered, but stays in the origin and still counts
-  ([`gotchas.md`](gotchas.md) § An inactive package request stays in the origin and keeps bootc
-  incompatible);
-- the origin is `ostree-image-signed:docker://ghcr.io/matrixdj96/<image>:stable`. A dated tag
-  never receives an update, so the tag has to be `stable`;
-- `/etc/containers/policy.json` carries the `ghcr.io/matrixdj96` scope as `sigstoreSigned`, the
-  key file it names exists, `default` is still `reject` (a reject that covers no container
-  pull: `containers-common` leaves the empty `docker` scope on `insecureAcceptAnything`, so
-  only the scopes the policy names are verified), and
-  `/etc/containers/registries.d/matrixdj96.yaml` sets `use-sigstore-attachments: true`;
-- no modules-load file other than the one `ujust setup-msi` writes names `msi_ec` or `acpi_ec`,
-  and on a Micro-Star system with the `setup-msi` opt-in both modules are loaded;
-- an NVIDIA GPU on the bus means an NVIDIA flavour with the `nvidia` module loaded, and no
-  NVIDIA GPU means `bazzite-mx`;
-- every `ntfs` row of `/etc/fstab` carries an `errors=` option, and every row on `ntfs` or
-  `ntfs3` is mounted with its type. Rows on `ntfs3` and `ntfs-3g` are the host's choice,
-  reported as `INFO:`, the `ntfs-3g` ones without further checks;
-- no ntfsplus residue is left under `/etc/modprobe.d` or `/etc/modules-load.d`, a file of the
-  host's own or a leftover `bazzite-mx-ntfsplus.conf`, and no kernel argument mentions
-  ntfsplus;
-- every `.repo` file the image adds to the base's under `/etc/yum.repos.d` is the image's copy.
-  The three-way merge of `/etc` carries a host's edit over every later copy, so an edited file
-  never follows the image again; a deleted one stays deleted, the host's choice;
-- `flatpak list` answers for the system installation and the invoking user's. A Firefox Flatpak
-  still installed next to the RPM is an `INFO:` line, not a failure.
+- Start from Bazzite KDE, not GNOME.
+- Turn Secure Boot off; `bootctl status` shows it. The NTFSPLUS and MSI modules are unsigned
+  ([`divergences.md`](divergences.md) § NTFSPLUS on every flavour).
+- Pick the `<image>` for the GPU:
 
-## A Bazzite host that has never run this image
+| `<image>`                | GPU                                               |
+| ------------------------ | ------------------------------------------------- |
+| `bazzite-mx`             | AMD, Intel, or an NVIDIA older than Maxwell       |
+| `bazzite-mx-nvidia-open` | NVIDIA from Turing on (GTX 16, RTX)               |
+| `bazzite-mx-nvidia`      | NVIDIA Maxwell, Pascal, Volta (GTX 750 to GTX 10) |
 
-The image requires Secure Boot off, which `bootctl status` shows: its NTFSPLUS module is
-unsigned, and with Secure Boot on the type `ntfs` loses NTFSPLUS
-([`divergences.md`](divergences.md) § NTFSPLUS on every flavour).
+### Fix the NTFS rows of fstab
 
-### The first rebase goes through the unsigned transport
+On Bazzite an `ntfs` row of `/etc/fstab` mounts with ntfs-3g. On the image it mounts with
+NTFSPLUS, which refuses every option it does not know. The ntfs-3g options `big_writes`,
+`locale=`, `remove_hiberfile` and `permissions` are the usual ones; the accepted list is in
+[`divergences.md`](divergences.md) § Mount options.
 
-A signed pull is checked against the policy of the deployment that runs it. Stock Bazzite
-carries no `ghcr.io/matrixdj96` scope, so the first image has to be reached once unsigned, and
-`ujust migrate` exists only once that image is booted. On a booted image without the scope, an
-image predating the signing policy, `ujust migrate` refuses to go further and prints the
-command itself:
+A refused option fails the mount at the first boot. Without `nofail` the boot stops in
+emergency mode.
 
-```bash
-sudo rpm-ostree rebase ostree-unverified-registry:ghcr.io/matrixdj96/<image>:stable
-systemctl reboot
-```
+Before the rebase, give each `ntfs` row one of these:
 
-`<image>` is `bazzite-mx`, `bazzite-mx-nvidia-open` or `bazzite-mx-nvidia`. The rebase keeps
-whatever the host had layered and its initramfs setting; the next step removes them, on a
-deployment whose policy knows the scope.
+- the ntfs-3g options taken out;
+- the type `ntfs-3g`, to stay on FUSE;
+- `nofail`, so a failed mount does not stop the boot.
 
-An `ntfs` row of `fstab` is ntfs-3g on Bazzite, through `mount.ntfs`, and NTFSPLUS on the image,
-which has no `mount.ntfs`. NTFSPLUS refuses every option it does not know, ntfs-3g's own among
-them (`big_writes`, `locale=`, `remove_hiberfile`, `permissions`; the accepted list is in
-[`divergences.md`](divergences.md) § NTFSPLUS on every flavour), so its first boot fails a row
-carrying one, and a row without `nofail` stops that boot in emergency mode. The previous
-deployment in the boot menu still boots: fix the rows there and run the rebase again, the failed
-deployment keeping its own `/etc` (`rpm-ostree(1)`, `rollback`). Before the rebase, take those
-options out of the rows, or switch the rows to `ntfs-3g` to stay on FUSE, or give them `nofail`.
+## Move the host
 
-One transaction can fail here. A package installed from a file that the new image also ships is
-reinstalled verbatim on the new base, and rpm-ostree refuses the depsolve. The same package
-layered from a repository is re-resolved instead and survives as an inactive request
-([`gotchas.md`](gotchas.md) § A local RPM the new image ships blocks the rebase; a repository
-package does not). Rerun the rebase dropping the local request in the same transaction:
+1. Rebase once on the unsigned transport, then reboot:
+
+   ```bash
+   sudo rpm-ostree rebase ostree-unverified-registry:ghcr.io/matrixdj96/<image>:stable
+   systemctl reboot
+   ```
+
+   Stock Bazzite has no signing policy for `ghcr.io/matrixdj96`, so the signed pull would be
+   refused. The image brings the policy.
+
+2. Switch to the signed image, then reboot:
+
+   ```bash
+   ujust migrate stable
+   systemctl reboot
+   ```
+
+3. Check the host:
+
+   ```bash
+   ujust verify-host
+   ```
+
+   Every `FAIL:` line is in § Read the `verify-host` report.
+
+4. On an MSI laptop, load the MSI modules:
+
+   ```bash
+   ujust setup-msi enable
+   ```
+
+5. Each user who ran the Firefox Flatpak copies its profile before first starting the image's
+   Firefox, an RPM:
+
+   ```bash
+   [ -e ~/.mozilla ] || [ ! -d ~/.var/app/org.mozilla.firefox/.mozilla ] \
+       || cp -a ~/.var/app/org.mozilla.firefox/.mozilla ~/
+   [ -e ~/.config/mozilla ] || [ ! -d ~/.var/app/org.mozilla.firefox/config/mozilla ] \
+       || cp -a ~/.var/app/org.mozilla.firefox/config/mozilla ~/.config/
+   flatpak uninstall org.mozilla.firefox          # when you are done with it
+   ```
+
+### When step 1 fails
+
+A package installed from a local RPM file that the image also ships makes rpm-ostree refuse the
+rebase. A package layered from a repository does not ([`gotchas.md`](gotchas.md) § The rebase
+fails on a local RPM). Find the local request and drop it in the same transaction:
 
 ```bash
 rpm-ostree status --json | jq '.deployments[0]["requested-local-packages"]'
@@ -88,141 +95,162 @@ sudo rpm-ostree rebase --uninstall=<name>-<version>-<release>.<arch> \
     ostree-unverified-registry:ghcr.io/matrixdj96/<image>:stable
 ```
 
-### The recipe
+### When the first boot fails on fstab
+
+Pick the previous deployment in the boot menu: it still boots. Fix the rows there, as in § Fix
+the NTFS rows of fstab, and run the rebase again. The failed deployment kept its own copy of
+`/etc` (`rpm-ostree(1)`, `rollback`), so a fix made in the previous deployment never reaches
+it; the new rebase carries the fixed rows.
+
+### Groups after the move
+
+A host that ran Bazzite's `ujust setup-virtualization virt-on` has `libvirt` in `/etc/group` on
+a dynamic gid. A setup hook moves `libvirt` to 954 and `docker` to 995, the gids the image
+fixes, with the files under `/run`, `/etc` and `/var/lib/libvirt`.
+
+- A member gets the new gid at the next login.
+- A gid already held by another group is left alone; the journal names that group:
+  `journalctl -b -u ublue-system-setup | grep bazzite-mx-groups`.
+
+## What `ujust migrate` does
 
 ```bash
-ujust migrate                 # TAG defaults to stable
-ujust migrate <tag>           # a dated release tag: pins the host to that release
+ujust migrate                 # tag stable
+ujust migrate <tag>           # a dated release tag: pins the host until ujust migrate stable
 ujust migrate help
 ```
 
-`ujust migrate` reads the host, lists the changes it needs, asks once through `ugum confirm`
-and makes them; without a terminal nothing is confirmed and nothing changes. A host with
-nothing to change prints
-`Nothing to do: this host already runs the signed ghcr.io/matrixdj96/<image>:<tag>.`
+It reads the host, lists the changes it needs, asks once, then makes them. Without a terminal
+nothing is confirmed and nothing changes. A host with nothing to change prints:
 
-Before the list, three things stop it with `ABORT:` and nothing changed:
-
-- an update running (`uupd.service` activating): wait until it ends;
-- a deployment already waiting for the next boot: reboot into it, or discard it with
-  `sudo rpm-ostree cleanup -p`;
-- an image without the `ghcr.io/matrixdj96` signing policy: it prints the unsigned rebase of §
-  The first rebase goes through the unsigned transport.
-
-The changes, each listed only when the host needs it, in this order:
-
-| Change                                   | What it does                                                                             | Why                                                                                       |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| put back `/etc/containers`               | restores `policy.json` and `registries.d` from `/usr/etc`, backup kept                   | a local copy (`ostree admin config-diff` shows it `M`) hides the image's signing policy   |
-| remove the layered packages              | `rpm-ostree uninstall --all`                                                             | layered, local and inactive requests alike: bootc counts all of them                      |
-| reset the base-package overrides         | `rpm-ostree override reset --all`                                                        | removals, local and repository replacements, kept by `uninstall --all`: bootc counts them |
-| use the image's initramfs                | `rpm-ostree initramfs --disable`                                                         | without it bootc stays incompatible                                                       |
-| delete the ntfsplus kernel arguments     | `rpm-ostree kargs --delete` for each                                                     | a leftover of ntfsplus on the kernel command line                                         |
-| switch to the signed image               | `rpm-ostree rebase ostree-image-signed:docker://ghcr.io/matrixdj96/<image>:<tag>`        | same image, signed transport                                                              |
-| add `errors=remount-ro` to the NTFS rows | writes the new `fstab` only if `findmnt --verify` finds no new error, backup kept        | NTFSPLUS mounts a dirty volume read-only only under it                                    |
-| move the leftover files into the backup  | moves ntfsplus files and modules-load files naming `msi_ec` or `acpi_ec` into the backup | the image and `setup-msi` load those modules: anything else naming them is a leftover     |
-
-GHCR keeps every dated tag younger than 90 days and the 7 newest older ones
-([`workflow.md`](workflow.md) § GHCR retention).
-
-The first error stops the run with `ERROR:`, the backup directory when there is one, and
-`Fix it and run ujust migrate again.`; what was already done stands, and a second run, after the
-reboot when an rpm-ostree change was already queued, lists only what is left. The `fstab` change
-keeps an option NTFSPLUS does not know, which it refuses at the next boot: take it out of
-`/etc/fstab` first (§ The first rebase goes through the unsigned transport).
-
-The files replaced or moved go to `/var/tmp/bazzite-mx-migrate/<timestamp>/`, which
-`systemd-tmpfiles` removes after 30 days. Nothing puts them back on its own: `fstab` goes back
-with `sudo cp -a <backup>/fstab /etc/fstab && sudo systemctl daemon-reload`, a moved file is
-under `<backup>/etc/…`.
-
-The run ends with `Done.`, the backups when there are any, and
-`Next: systemctl reboot, then ujust verify-host.` The rpm-ostree changes land in one pending
-deployment; `rpm-ostree rollback && systemctl reboot` boots the previous one until the next
-update collects it.
-
-The image's Firefox is an RPM and nothing copies the Flatpak's profile. Once per user, before
-first starting the RPM:
-
-```bash
-[ -e ~/.mozilla ] || [ ! -d ~/.var/app/org.mozilla.firefox/.mozilla ] \
-    || cp -a ~/.var/app/org.mozilla.firefox/.mozilla ~/
-[ -e ~/.config/mozilla ] || [ ! -d ~/.var/app/org.mozilla.firefox/config/mozilla ] \
-    || cp -a ~/.var/app/org.mozilla.firefox/config/mozilla ~/.config/
-flatpak uninstall org.mozilla.firefox          # when you are done with it
+```text
+Nothing to do: this host already runs the signed ghcr.io/matrixdj96/<image>:<tag>.
 ```
 
-A host that ran Bazzite's `ujust setup-virtualization virt-on` keeps the `libvirt` line it
-added to `/etc/group`, on a dynamic gid. The image's groups hook, run at every boot, moves it,
-and a `docker` line on another number, to the gids the image fixes, 954 and 995, with the files
-under `/run` (Docker's socket), `/etc` and `/var/lib/libvirt`; a number another group holds is
-left, and `journalctl -b -u ublue-system-setup | grep bazzite-mx-groups` names it. A member
-gets the new gid at the next login.
+A dated tag stays in GHCR for the time in [`workflow.md`](workflow.md) § Prune old images on
+GHCR.
 
-## A host already on one of these images
+### Why it stops before the list
 
-`ujust verify-host` is the whole procedure. Every `FAIL:` line names its fix, or the tool's
-reason when a check could not run; this is the map from the line to the recipe.
+Each stop prints `ABORT:` and changes nothing.
 
-| FAIL line                                                                     | What it means                                                                                | Fix                                                                              |
-| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `bootc status reports the booted deployment incompatible`                     | an rpm-ostree group is left in the origin                                                    | `ujust migrate`                                                                  |
-| `origin is not ostree-image-signed:docker://ghcr.io/matrixdj96/<image>:<tag>` | the origin is on the unsigned transport or on another registry                               | `ujust migrate`                                                                  |
-| `origin tag is <tag>, not stable`                                             | a dated tag never updates                                                                    | `ujust migrate stable`                                                           |
-| `rpm-ostree mutations in the origin: <list>`                                  | layered, local or inactive package requests, base removals or replacements                   | `ujust migrate`                                                                  |
-| `initramfs is regenerated locally`                                            | a local initramfs keeps bootc incompatible                                                   | `rpm-ostree initramfs --disable`, or `ujust migrate`                             |
-| `policy.json has no sigstoreSigned scope for ...`                             | the booted image predates the signing trust, or `/etc` holds a local copy                    | `sudo ostree admin config-diff`, then `ujust migrate` (its restore)              |
-| `policy.json: ... scope names key '<path>', which is missing`                 | the key the scope points at is absent                                                        | `sudo ostree admin config-diff`, then restore the file from `/usr/etc`           |
-| `policy.json: default is ...`                                                 | a local edit replaced the image's `reject`                                                   | same                                                                             |
-| `<registries.d file> missing or without use-sigstore-attachments`             | the sigstore attachments are not enabled                                                     | same                                                                             |
-| `MSI host: msi_ec not loaded` / `acpi_ec not loaded`                          | the MSI modules are not up                                                                   | `ujust setup-msi enable`; they are unsigned, so Secure Boot has to be off        |
-| `MSI residue: <files>`                                                        | a modules-load file of the host's own names those modules                                    | `ujust migrate` offers the removal                                               |
-| `NVIDIA GPU present but the image is ...`                                     | wrong flavour, or a GPU no NVIDIA flavour drives: older than Maxwell, or passed to a guest   | a signed rebase, shown below; in the second case none: stay on `bazzite-mx`      |
-| `no NVIDIA GPU on the bus but the image is ...`                               | wrong flavour for the hardware                                                               | a signed rebase, shown below, to `bazzite-mx`                                    |
-| `nvidia module not loaded`                                                    | the driver did not come up, or the flavour's driver does not cover the GPU's generation      | `nvidia-smi`, `journalctl -k -b`; for that GPU, the signed rebase to its flavour |
-| `fstab: <target> is ntfs without errors=remount-ro`                           | a dirty volume would mount writable                                                          | `ujust migrate` adds the option                                                  |
-| `fstab: <target> uses type <type>, not ntfs`                                  | an NTFS row on neither kernel driver                                                         | edit the row: `ntfs`, or `ntfs-3g` for FUSE                                      |
-| `fstab: <target> is <type> but not mounted`                                   | on `ntfs3` usually a dirty volume, on `ntfs` a refused option or the module (Secure Boot on) | `journalctl -b \| grep ntfs`; dirty: full Windows shutdown or `ntfsfix -d <dev>` |
-| `fstab: <target> is <type> but its device <source> is absent`                 | the volume is unplugged and its row lacks `nofail`, so the boot waits for it                 | plug it in, or add `nofail` to the row                                           |
-| `fstab: <target> is <type> in fstab but mounted as <other>`                   | something else mounted it first                                                              | unmount and mount it again, or reboot                                            |
-| `ntfsplus residue: <files>` / `kernel arguments mention ntfsplus: ...`        | a host file or kernel argument that names ntfsplus                                           | `ujust migrate` offers the removal                                               |
-| `/etc/yum.repos.d/<file> differs from the image's copy`                       | a host edit of a repository file the image ships, kept over every later copy by the merge    | `sudo cp -a /usr/etc/yum.repos.d/<file> /etc/yum.repos.d/`                       |
-| `cannot read the PCI bus: <reason>`                                           | `lspci` did not answer, so the flavour was never compared with the hardware                  | the reason is the tool's own; the check is not evidence either way               |
-| `cannot read the kernel arguments: <reason>`                                  | `rpm-ostree kargs` did not answer, so the ntfsplus kernel arguments were never read          | same                                                                             |
-| `cannot list the Flatpaks: <reason>`                                          | `flatpak list` did not answer, so the Firefox Flatpak was never looked for                   | same                                                                             |
+| Cause                                    | What to do                                                  |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| an update is running (`uupd.service`)    | wait until it ends, run it again                            |
+| a deployment waits for the next boot     | reboot, or discard it with `sudo rpm-ostree cleanup -p`     |
+| the booted image has no signing policy   | it prints the unsigned rebase of step 1: run it, reboot     |
 
-A flavour changes with the signed rebase, `<image>` being the one the fix names; for an NVIDIA
-GPU, `bazzite-mx-nvidia-open` from Turing on and `bazzite-mx-nvidia`, the closed driver, for
-Maxwell, Pascal and Volta, and `bazzite-mx` for an older one
-(`/usr/share/doc/nvidia-driver/supported-gpus.json` in each NVIDIA image):
+### The changes
+
+Each is listed only when the host needs it, and made in this order.
+
+| Change                                   | Command or action                                               | Why                                                        |
+| ---------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------- |
+| put back `/etc/containers`               | copies `policy.json` and `registries.d` from `/usr/etc`         | a local copy hides the image's signing policy              |
+| remove the layered packages              | `rpm-ostree uninstall --all`                                    | any package request makes bootc call the host incompatible |
+| reset the base-package overrides         | `rpm-ostree override reset --all`                               | removals and replacements count too                        |
+| use the image's initramfs                | `rpm-ostree initramfs --disable`                                | a local initramfs counts too                               |
+| delete the ntfsplus kernel arguments     | `rpm-ostree kargs --delete` for each                            | leftovers of an earlier ntfsplus setup                     |
+| switch to the signed image               | `rpm-ostree rebase ostree-image-signed:docker://...`            | updates are verified against the image's key               |
+| add `errors=remount-ro` to the NTFS rows | rewrites `/etc/fstab` if `findmnt --verify` finds no new error  | without it NTFSPLUS mounts a dirty volume writable         |
+| move the leftover files                  | ntfsplus files, modules-load files naming `msi_ec` or `acpi_ec` | the image and `setup-msi` load those modules               |
+
+The fstab change only adds `errors=remount-ro`. An option NTFSPLUS refuses stays: take it out
+yourself (§ Fix the NTFS rows of fstab).
+
+### When it fails
+
+The first error stops the run with `ERROR:` and `Fix it and run ujust migrate again.`
+
+- What was done stays done.
+- If an rpm-ostree change was already queued, reboot before the second run, or it stops on the
+  waiting deployment.
+- The second run lists only what is left.
+
+### Backups and undo
+
+- Replaced and moved files go to `/var/tmp/bazzite-mx-migrate/<timestamp>/`, deleted after 30
+  days with the rest of `/var/tmp`.
+- Nothing restores them on its own. To put `fstab` back:
+  `sudo cp -a <backup>/fstab /etc/fstab && sudo systemctl daemon-reload`. A moved file is under
+  `<backup>/etc/`.
+- The rpm-ostree changes land in one pending deployment. To boot the previous one, until the
+  next update removes it: `rpm-ostree rollback && systemctl reboot`.
+
+## Read the `verify-host` report
+
+Run `ujust verify-host` from your session, not with `sudo`: it runs the checks as root itself,
+and refuses to run as root.
+
+It prints one `OK:`, `FAIL:`, `SKIP:` or `INFO:` line per check and exits 1 on any `FAIL:`. A
+host it cannot read (not a bazzite-mx image, no booted deployment) gets one `ERROR:` line and
+exit 2.
+
+### FAIL lines
+
+Fixed by `ujust migrate`:
+
+- `bootc status reports the booted deployment incompatible`: the origin keeps a package
+  request, override or local initramfs
+- `origin is not ostree-image-signed:docker://ghcr.io/matrixdj96/<image>:<tag>`: unsigned
+  transport or another registry
+- `origin tag is <tag>, not stable`: a dated tag never updates (run `ujust migrate stable`)
+- `rpm-ostree mutations in the origin: <list>`: layered, local or inactive requests, base
+  removals or replacements
+- `initramfs is regenerated locally`: a local initramfs keeps bootc incompatible
+- `MSI residue: <files>`: a modules-load file of the host's names `msi_ec` or `acpi_ec`
+- `fstab: <target> is ntfs without errors=remount-ro`: a dirty volume would mount writable
+- `ntfsplus residue: <files>`, `kernel arguments mention ntfsplus: ...`: leftovers of an
+  earlier ntfsplus setup
+
+Each other line needs a different action:
+
+| FAIL line (start)                                                 | Meaning                                                              | What to do                                                                                                                                     |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy.json has no sigstoreSigned scope for ...`                 | the image predates the policy, or `/etc` holds a local copy          | `sudo ostree admin config-diff`, then `ujust migrate`                                                                                          |
+| `policy.json: ... scope names key '<path>', which is missing`     | the key file is gone                                                 | restore it from `/usr/etc`; `sudo ostree admin config-diff`                                                                                    |
+| `policy.json: default is ...`                                     | a local edit replaced `reject`                                       | restore the file from `/usr/etc`                                                                                                               |
+| `<registries.d file> missing or without use-sigstore-attachments` | signatures are not fetched                                           | restore the file from `/usr/etc`                                                                                                               |
+| `MSI host: msi_ec not loaded`, `MSI host: acpi_ec not loaded`     | the MSI modules are not loaded                                       | `ujust setup-msi enable`, with Secure Boot off                                                                                                 |
+| `NVIDIA GPU present but the image is ...`                         | wrong flavour, a GPU older than Maxwell, or a GPU passed to a guest  | change flavour (below); a pre-Maxwell GPU or one passed to a guest: stay on `bazzite-mx`, the line stays                                       |
+| `no NVIDIA GPU on the bus but the image is ...`                   | wrong flavour                                                        | change flavour to `bazzite-mx`                                                                                                                 |
+| `nvidia module not loaded`                                        | the driver did not load, or does not cover the GPU's generation      | `nvidia-smi`, `journalctl -k -b`; else change flavour                                                                                          |
+| `fstab: <target> uses type <type>, not ntfs`                      | an NTFS row on neither kernel driver                                 | set the type to `ntfs`, or `ntfs-3g` for FUSE                                                                                                  |
+| `fstab: <target> is <type> but not mounted`                       | `ntfs`: a refused option, or Secure Boot on; `ntfs3`: a dirty volume | `journalctl -b \| grep ntfs`, then take the option out (§ Fix the NTFS rows of fstab), turn Secure Boot off, or clear the dirty volume (below) |
+| `fstab: <target> is <type> but its device <source> is absent`     | unplugged, and the row lacks `nofail`: the boot waits for it         | plug it in, or add `nofail`                                                                                                                    |
+| `fstab: <target> is <type> in fstab but mounted as <other>`       | something else mounted it first                                      | unmount and mount it again, or reboot                                                                                                          |
+| `/etc/yum.repos.d/<file> differs from the image's copy`           | a local edit, which `/etc`'s merge keeps over every image update     | `sudo cp -a /usr/etc/yum.repos.d/<file> /etc/yum.repos.d/`                                                                                     |
+| `cannot read the PCI bus: <reason>`                               | `lspci` failed: the flavour was not checked                          | read the reason; the check says nothing either way                                                                                             |
+| `cannot read the kernel arguments: <reason>`                      | `rpm-ostree kargs` failed: the kernel arguments were not checked     | same                                                                                                                                           |
+| `cannot list the Flatpaks: <reason>`                              | `flatpak list` failed: the Firefox Flatpak was not looked for        | same                                                                                                                                           |
+
+To change flavour, rebase to the `<image>` of § Before you start:
 
 ```bash
 sudo rpm-ostree rebase ostree-image-signed:docker://ghcr.io/matrixdj96/<image>:stable
 ```
 
-The `<dev>` of `ntfsfix`, run as root, is the row's source as a device path, which
-`findfs UUID=<uuid>` prints for a `UUID=` source.
+A dirty NTFS volume clears with a full Windows shutdown, or with `sudo ntfsfix -d <dev>`. For a
+`UUID=` row, `findfs UUID=<uuid>` prints `<dev>`.
 
-Six lines are not failures. `INFO: the Firefox Flatpak is still installed next to the RPM` asks
-for the profile copy above. `INFO: fstab rows on ntfs3` reports volumes the host keeps off
-NTFSPLUS. `INFO: fstab rows on ntfs-3g` reports volumes deliberately left on FUSE.
-`INFO: fstab: <target> (<type>, nofail): device absent, not mounted` is an external volume that
-is not plugged in, which its `nofail` row allows for, and
-`INFO: fstab: <target> (<type>, noauto): not mounted, as the row asks` a volume mounted by hand.
-`INFO: fstab: <target> (<type>) is mounted read-only` is a dirty or hibernated volume, one with
-errors found at mount or one remounted read-only by an I/O error, the kernel log saying which:
-for a dirty one, a full Windows shutdown or `ntfsfix -d <dev>`, then mount it again; for errors,
-chkdsk in Windows. Three more lines are skips: `not an MSI host`, `MSI host without the
-setup-msi opt-in` and `no NTFS entry in fstab`.
+### INFO and SKIP lines
 
-## Notes per class of host
+None of these fails the check.
 
-| Class                | Flavour                                                                | What is specific                                                                                      |
-| -------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| AMD or Intel desktop | `bazzite-mx`                                                           | nothing beyond the recipe; the MSI check skips and no NVIDIA module is expected                       |
-| NVIDIA desktop       | `bazzite-mx-nvidia-open` from Turing, and `bazzite-mx-nvidia` to Volta | `verify-host` requires the `nvidia` module loaded; a GPU older than Maxwell stays on `bazzite-mx`     |
-| MSI laptop           | the flavour the GPU needs                                              | after the reboot, `ujust setup-msi enable`; the modules are unsigned, so check `bootctl status` first |
+| Line (start)                                                   | Meaning and what to do                                              |
+| -------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `INFO: the Firefox Flatpak is still installed next to the RPM` | copy the profile (§ Move the host, step 5), then remove the Flatpak |
+| `INFO: fstab rows on ntfs3`                                    | volumes the host keeps off NTFSPLUS                                 |
+| `INFO: fstab rows on ntfs-3g`                                  | volumes left on FUSE; not checked further                           |
+| `INFO: fstab: <target> (<type>, nofail): device absent`        | an external volume not plugged in                                   |
+| `INFO: fstab: <target> (<type>, noauto): not mounted`          | a volume mounted by hand                                            |
+| `INFO: fstab: <target> (<type>) is mounted read-only`          | dirty, hibernated, or errors found: see below                       |
+| `SKIP: not an MSI host`                                        | no MSI modules expected                                             |
+| `SKIP: MSI host without the setup-msi opt-in`                  | `ujust setup-msi enable` if you want them                           |
+| `SKIP: no NTFS entry in fstab`                                 | nothing to check                                                    |
 
-A host with NTFS volumes is the one case worth planning: read its `fstab` rows before the first
-rebase (§ The first rebase goes through the unsigned transport), then run `ujust migrate`,
-which lists the changes before asking.
+A volume mounted read-only: the kernel log (`journalctl -k -b`) says why.
+
+- Dirty: as in § FAIL lines. Hibernated: boot Windows and shut it down fully (not a restart),
+  then mount it again.
+- Errors found: chkdsk in Windows.
