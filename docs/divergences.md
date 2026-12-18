@@ -590,21 +590,25 @@ Branch `bazzite-mx`, from bottom to top:
 
 1. The author's `ntfs-next` (ahead of his `main`), with the fork's CI commit.
 2. The `ntfs:` commits of Linux `master` that `ntfs-next` lacks, minus the VFS API changes from
-   Linux 7.4 on: the image's kernels stop at 7.3.
+   Linux 7.4 on: the image's kernels stop at 7.3. Where `ntfs-next` carries an earlier revision
+   of a commit (WOF, named streams, the DIO fallback, the MFT tail reservation, named streams
+   in a full record), the changes Linux merged on top of it.
 3. Unmerged upstream fixes: Hyunchul Lee's `ntfs: accept native AF_UNIX reparse points`
    (namjaejeon/linux-ntfs#97).
 4. Ours, each green in KVM on 6.18 and 7.3:
    - copy resident values under `mrec_lock` instead of pointing into the MFT record (an
      `O_DIRECT` read into its own mapping deadlocked);
-   - an interrupted read is not volume corruption (namjaejeon/linux-ntfs#98);
    - no second cluster when extending the MFT bitmap (Linux 3f5836568741's shape; the volume
      went read-only after about 65000 new files);
    - three on resident files: no wait for `mrec_lock` under the folio lock, shared-mapping
-     stores reach the record, punched holes are zeroed in the record.
+     stores reach the record, punched holes are zeroed in the record;
+   - the runlist backup before a cluster allocation is copied with `kvmemdup()` (past 4 MiB the
+     copy failed and a write fault on a heavily fragmented file retried forever);
+   - two on named streams: their `->update_time()` returns 0 before Linux 7.0 (on 6.18 a write
+     could report 6 bytes and write none), and a stream of the root directory no longer takes
+     the directory lock the VFS already holds (its create and unlink deadlocked).
 
 - A commit above the CI commit leaves the branch once `ntfs-next` carries it.
-- `ntfs-next` keeps an earlier revision of 2bef615ebf28 (WOF) and 6d8c197c9992 (MFT tail
-  reservation) than Linux merged, and so does the branch.
 - The fork's CI boots the image's kernels and the newest ogc kernel, runs the upstream tests on
   the branch and on plain `ntfs-next`, and moves `stable` only when the branch fails nothing
   `ntfs-next` passes and logs no kernel warning.
