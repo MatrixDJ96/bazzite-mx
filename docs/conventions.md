@@ -80,6 +80,8 @@ What check-form.sh cannot judge:
 - Install from a COPR the base ships disabled (`ublue-os/packages`) the same way, with its
   `copr:copr.fedorainfracloud.org:<owner>:<project>` id, as Bazzite's DX build does. Never
   touch the base's file.
+- Install from a repository the base ships disabled (`fedora-multimedia`) the same way, with
+  its section id, as Bazzite's own build enables it for its installs.
 - Keep enablement in the `.repo` file, never `dnf5 config-manager setopt`: setopt writes an
   override under `/etc/dnf/repos.override.d/` (`man dnf5-config-manager`) that
   `90-validate-repos.sh`'s file comparison never reads; only its `dnf5 repolist` comparison

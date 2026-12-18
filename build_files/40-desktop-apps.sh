@@ -27,8 +27,10 @@ ONEPASSWORD_MCP_GID=31002
 
 # --- the steps ----------------------------------------------------------------
 
+# Fedora's firefox requires mozilla-openh264 next to the base's openh264, and
+# only the base's disabled fedora-multimedia carries it.
 install_firefox_and_gparted() {
-    dnf_retry -y install firefox firefox-langpacks gparted
+    install_from_repo fedora-multimedia firefox firefox-langpacks gparted
     install -m 0644 "$BAZZITE_FIREFOX_PREFS" "$FIREFOX_PREFS_DIR/"
     block_in_bazaar org.mozilla.firefox
 }
