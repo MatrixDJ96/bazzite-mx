@@ -54,9 +54,10 @@ gh workflow run build.yml --repo MatrixDJ96/bazzite-mx --ref <branch> -f rechunk
   cited. Pinned on purpose: the base digest, the `msi-ec` and `acpi_ec` commits, the vendor
   keys (`KEY_FPR` in `lib/gpg.sh`); NTFSPLUS follows our fork's `stable` tag.
 - Install a third-party package with `install_from_repo` from a `.repo` vendored under
-  `system_files/etc/yum.repos.d/`, every section `enabled=0`, or from the base's disabled
-  `ublue-os/packages` COPR by its `copr:` id (`docs/conventions.md` § Build scripts):
-  `90-validate-repos.sh` fails the build on a repository left enabled or modified.
+  `system_files/etc/yum.repos.d/`, every section `enabled=0`, or from a repository or COPR the
+  base ships disabled (`fedora-multimedia`, `ublue-os/packages`) by its id
+  (`docs/conventions.md` § Build scripts): `90-validate-repos.sh` fails the build on a
+  repository left enabled or modified.
 - Write a commit subject as `<type>[(<scope>)]: <what>`, at most 72 columns, no trailing
   period, no trailer: `check-commits.sh` fails the lint job otherwise. Write a body after a
   blank line, in natural lines, one per point, never hard-wrapped. Types and scope:
